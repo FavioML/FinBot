@@ -2,9 +2,9 @@
 
 Qué respalda, dónde está, y cómo devolver Neto a la vida.
 
-Última restauración de prueba verificada: **2026-10-03**, sobre el backup generado
-por GitHub Actions (`neto-backup-20261003T131802Z`): 43 tablas, 38 082 filas
-idénticas al origen, 21 archivos de storage presentes y todos los comprobantes
+Última restauración de prueba verificada: **2026-12-03**, sobre el backup generado
+por GitHub Actions (`neto-backup-20261203T100728Z`): 43 tablas, 66 926 filas
+idénticas al origen, 32 archivos de storage presentes y todos los comprobantes
 JPEG válidos, RLS y las 24 policies intactas, cero filas huérfanas.
 
 ---
