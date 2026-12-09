@@ -132,6 +132,9 @@ describe('advanceDueDate', () => {
   it('clampea fin de mes (31 ene + 1 mes = 28 feb)', () => {
     expect(advanceDueDate('2026-01-31', 'monthly')).toBe('2026-02-28');
   });
+  it('bimestral avanza dos meses (chip Entel, 09-dic-2026)', () => {
+    expect(advanceDueDate('2026-11-15', 'bimonthly')).toBe('2027-01-15');
+  });
   it('one_time no avanza', () => {
     expect(advanceDueDate('2026-07-30', 'one_time')).toBeNull();
   });

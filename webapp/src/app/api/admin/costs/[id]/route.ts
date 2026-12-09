@@ -14,7 +14,7 @@ const VALID_CATEGORIES: AdminCostCategory[] = [
   'tooling',
   'other',
 ];
-const VALID_FREQUENCIES: AdminCostFrequency[] = ['monthly', 'yearly', 'one_time'];
+const VALID_FREQUENCIES: AdminCostFrequency[] = ['monthly', 'bimonthly', 'yearly', 'one_time'];
 const VALID_CURRENCIES = ['PEN', 'USD'] as const;
 
 export async function PUT(

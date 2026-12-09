@@ -124,6 +124,7 @@ export const ADMIN_COST_CATEGORY_LABELS: Record<AdminCostCategory, string> = {
 
 export const ADMIN_COST_FREQUENCY_LABELS: Record<AdminCostFrequency, string> = {
   monthly: 'Mensual',
+  bimonthly: 'Cada 2 meses',
   yearly: 'Anual',
   one_time: 'Único',
 };

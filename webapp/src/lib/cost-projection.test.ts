@@ -50,6 +50,12 @@ describe('projectOutflows', () => {
     expect(projectOutflows([cost({ next_due_date: '2027-01-10', frequency: 'one_time' })], TODAY, 90)).toHaveLength(0);
   });
 
+  it('bimestral genera una ocurrencia cada dos meses', () => {
+    const out = projectOutflows([cost({ next_due_date: '2026-08-01', frequency: 'bimonthly' })], TODAY, 90);
+    expect(out.map((o) => o.date)).toEqual(['2026-08-01', '2026-10-01']);
+    expect(out.some((o) => o.date === '2026-09-01')).toBe(false);
+  });
+
   it('anual genera a lo más una ocurrencia en 90 días', () => {
     expect(projectOutflows([cost({ next_due_date: '2026-09-01', frequency: 'yearly' })], TODAY, 90)).toHaveLength(1);
     expect(projectOutflows([cost({ next_due_date: '2027-03-17', frequency: 'yearly' })], TODAY, 90)).toHaveLength(0);

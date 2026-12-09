@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAdminUser } from '@/lib/admin';
 import { getServiceClient } from '@/lib/supabase/service';
-import { paidAtForPeriod } from '@/lib/cost-projection';
+import { paidAtForPeriod, MESES_POR_FRECUENCIA } from '@/lib/cost-projection';
 import type { AdminCost, AdminCostPaidEntry } from '@/lib/types-admin';
 
 export const dynamic = 'force-dynamic';
@@ -103,10 +103,9 @@ export async function POST(
   let newNextDue: string | null = null;
   let newActive = cost.active;
 
-  if (cost.frequency === 'monthly') {
-    newNextDue = addMonths(referenceDate, 1);
-  } else if (cost.frequency === 'yearly') {
-    newNextDue = addMonths(referenceDate, 12);
+  const mesesFrecuencia = MESES_POR_FRECUENCIA[cost.frequency];
+  if (mesesFrecuencia) {
+    newNextDue = addMonths(referenceDate, mesesFrecuencia);
   } else if (cost.frequency === 'one_time') {
     newNextDue = null;
     newActive = false;

@@ -20,6 +20,7 @@ import {
   idsParaIndicePagos,
 } from '@/lib/admin-revenue';
 import { cargarPagosConPlata } from '@/lib/admin-revenue-db';
+import { MESES_POR_FRECUENCIA } from '@/lib/cost-projection';
 import { startOfDayLima, startOfMonthLima, todayIsoLima, monthWindowLima } from '@/lib/date-lima';
 import type {
   AdminCost,
@@ -221,9 +222,8 @@ export async function GET() {
 
   let totalMonthlyCostsPen = 0;
   for (const c of activeCosts) {
-    if (c.frequency === 'monthly') totalMonthlyCostsPen += Number(c.amount_pen);
-    else if (c.frequency === 'yearly')
-      totalMonthlyCostsPen += Number(c.amount_pen) / 12;
+    const meses = MESES_POR_FRECUENCIA[c.frequency];
+    if (meses) totalMonthlyCostsPen += Number(c.amount_pen) / meses;
   }
   totalMonthlyCostsPen = Math.round(totalMonthlyCostsPen * 100) / 100;
   const totalYearlyCostsPen = Math.round(totalMonthlyCostsPen * 12 * 100) / 100;

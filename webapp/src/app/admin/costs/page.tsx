@@ -21,7 +21,7 @@ import {
   type CostInput,
 } from '@/lib/hooks/use-admin-costs';
 import { useAdminPnl } from '@/lib/hooks/use-admin-pnl';
-import { projectOutflows, sumWithinDays, paidAtForPeriod } from '@/lib/cost-projection';
+import { projectOutflows, sumWithinDays, paidAtForPeriod, MESES_POR_FRECUENCIA } from '@/lib/cost-projection';
 import { toCsv, downloadCsv } from '@/lib/csv-export';
 import { Download } from 'lucide-react';
 import {
@@ -43,7 +43,7 @@ const CATEGORIES: AdminCostCategory[] = [
   'tooling',
   'other',
 ];
-const FREQUENCIES: AdminCostFrequency[] = ['monthly', 'yearly', 'one_time'];
+const FREQUENCIES: AdminCostFrequency[] = ['monthly', 'bimonthly', 'yearly', 'one_time'];
 
 function todayIsoLima(): string {
   const now = new Date();
@@ -564,12 +564,8 @@ function MarkPaidModal({
   // Espejo de `paidAtForPeriod` del endpoint: la UI tiene que anunciar la fecha que se va a
   // escribir, no la de hoy.
   const paidAt = paidAtForPeriod(cost.next_due_date, today);
-  const newDate =
-    cost.frequency === 'monthly'
-      ? addMonthsIso(reference, 1)
-      : cost.frequency === 'yearly'
-        ? addMonthsIso(reference, 12)
-        : null;
+  const mesesFrecuencia = MESES_POR_FRECUENCIA[cost.frequency];
+  const newDate = mesesFrecuencia ? addMonthsIso(reference, mesesFrecuencia) : null;
 
   const handleConfirm = async () => {
     setError(null);
@@ -1265,8 +1261,8 @@ export default function AdminCostsPage() {
     const active = (costs || []).filter((c) => c.active);
     let monthly = 0;
     for (const c of active) {
-      if (c.frequency === 'monthly') monthly += Number(c.amount_pen);
-      else if (c.frequency === 'yearly') monthly += Number(c.amount_pen) / 12;
+      const meses = MESES_POR_FRECUENCIA[c.frequency];
+      if (meses) monthly += Number(c.amount_pen) / meses;
     }
     monthly = Math.round(monthly * 100) / 100;
     const inSevenDays = (() => {

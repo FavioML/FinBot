@@ -2,12 +2,26 @@
 // costos activos y el día de hoy, calcula los cobros que caen en un horizonte (30/60/90 días),
 // iterando la frecuencia. Es proyección de EGRESOS, distinto del P&L (que es caja realizada).
 
+import type { AdminCostFrequency } from './types-admin';
+
+/**
+ * Cada cuántos meses se repite un costo; null = no se repite (one_time). Es la ÚNICA tabla de la
+ * webapp que traduce la frecuencia a meses: la proyección, el marcar-pagado, el costo mensual del
+ * panel y el de economics leen de acá. El backend tiene su espejo en `lib/cost-reminders.js`.
+ */
+export const MESES_POR_FRECUENCIA: Record<AdminCostFrequency, number | null> = {
+  monthly: 1,
+  bimonthly: 2,
+  yearly: 12,
+  one_time: null,
+};
+
 export interface ProjectionCost {
   label: string;
   amount_pen: number;
   currency: 'PEN' | 'USD';
   amount_original: number | null;
-  frequency: 'monthly' | 'yearly' | 'one_time';
+  frequency: AdminCostFrequency;
   next_due_date: string | null;
   active: boolean;
 }
@@ -68,9 +82,9 @@ export function projectOutflows(
         amount_original: c.amount_original != null ? Number(c.amount_original) : null,
         overdue: occ < todayIso,
       });
-      if (c.frequency === 'monthly') occ = addMonthsIso(occ, 1);
-      else if (c.frequency === 'yearly') occ = addMonthsIso(occ, 12);
-      else break; // one_time
+      const meses = MESES_POR_FRECUENCIA[c.frequency];
+      if (!meses) break; // one_time
+      occ = addMonthsIso(occ, meses);
       guard++;
     }
   }

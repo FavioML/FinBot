@@ -59,7 +59,7 @@ async function main() {
     const amount = parseFloat(c.amount_pen);
     totalPen += amount;
     const freqLabel = c.frequency === 'monthly' ? 'mensual'
-      : c.frequency === 'yearly' ? 'anual' : 'único';
+      : c.frequency === 'bimonthly' ? 'cada 2 meses' : c.frequency === 'yearly' ? 'anual' : 'único';
     let line = '• *' + c.label + '* — S/ ' + amount.toFixed(2);
     if (c.currency === 'USD' && c.amount_original) {
       line += ' ($' + parseFloat(c.amount_original).toFixed(2) + ')';

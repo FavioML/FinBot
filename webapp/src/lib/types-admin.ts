@@ -1,4 +1,4 @@
-export type AdminCostFrequency = 'monthly' | 'yearly' | 'one_time';
+export type AdminCostFrequency = 'monthly' | 'bimonthly' | 'yearly' | 'one_time';
 export type AdminCostCategory =
   | 'infra'
   | 'domain'
