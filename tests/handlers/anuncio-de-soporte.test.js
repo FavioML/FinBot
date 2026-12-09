@@ -135,3 +135,47 @@ describe('/salir · "no estabas" dejó de ser también la cara de un cierre fall
     expect(res).toMatch(/No pude cerrar el modo soporte/i);
   });
 });
+
+/**
+ * "soporte" SIN BARRA abre el ticket (09-dic-2026).
+ *
+ * El fallback genérico le dice a la persona que escriba /soporte, y WhatsApp lo muestra en
+ * negrita: la barra no se lee como obligatoria. El 25-nov `61d33849` escribió "soporte" dos
+ * veces después de preguntar si el dashboard lo podían ver él y su cónyuge (una pregunta de
+ * venta), y el 08-dic `13779fcd` lo mismo. Las tres veces recibieron el fallback y no se abrió
+ * ningún ticket, así que tampoco llegó el aviso al admin.
+ *
+ * Solo el mensaje ENTERO pide soporte: "soporte técnico 50" es un gasto y tiene que seguir
+ * yendo al registro.
+ */
+describe('soporte sin barra · la palabra sola abre el mismo ticket que /soporte', () => {
+  const { pideSoporteSinBarra } = require('../../lib/support-tickets');
+
+  it.each(['soporte', 'Soporte', 'soporte.', ' SOPORTE ', 'humano', 'quiero hablar con soporte',
+    'hablar con una persona', 'Quiero hablar con un humano!', 'necesito hablar con alguien del equipo',
+    'soporte por favor', 'asesor'])('"%s" pide soporte', (t) => {
+    expect(pideSoporteSinBarra(t)).toBe(true);
+  });
+
+  it.each(['soporte técnico 50', 'pagué 30 de soporte', 'soporte de laptop', 'gasté 20 en soporte',
+    'humano 5', '¿tienen soporte?', 'persona', 'hola', 'contesta mi pregunta', ''])('"%s" NO pide soporte', (t) => {
+    expect(pideSoporteSinBarra(t)).toBe(false);
+  });
+
+  it('"soporte" por WhatsApp abre la sesión y anuncia el modo soporte', async () => {
+    abrirSesion.mockResolvedValue({ yaAbierta: false, ticket: { id: 't-sin-barra' } });
+
+    const res = await enviarComando('soporte');
+
+    expect(abrirSesion, 'la palabra sola no abrió ningún ticket').toHaveBeenCalledTimes(1);
+    expect(res).toMatch(/Modo soporte activado/);
+  });
+
+  it('CONTROL: un gasto que nombra "soporte" no abre ticket', async () => {
+    abrirSesion.mockResolvedValue({ yaAbierta: false, ticket: { id: 't-no' } });
+
+    await enviarComando('soporte técnico 50');
+
+    expect(abrirSesion).not.toHaveBeenCalled();
+  });
+});

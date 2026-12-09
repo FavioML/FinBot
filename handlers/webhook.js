@@ -28,7 +28,7 @@ const { parseCSV, parseExcel } = require('../services/import-parser');
 const { esperaComprobante, esPagoNeto, procesarComprobantePro, reclamarSolicitudPro } = require('../lib/pro-payment');
 const { procesarComandoAdmin } = require('./admin-commands');
 const premiumIntents = require('./intents/premium');
-const { abrirSesion, cerrarSesion } = require('../lib/support-tickets');
+const { abrirSesion, cerrarSesion, pideSoporteSinBarra } = require('../lib/support-tickets');
 const { registrarOrigenDelAlta } = require('../lib/atribucion');
 const { manejarOnboarding } = require('./onboarding');
 const { colaConfirmacionGasto, estaEnMuro, mensajeMuro, mensajeCargaMasivaPro, esProPagado, mensajeGmailProPagado, mensajeConectarEnLaApp, mensajeGmailDesconectado, mensajeGmailSinBuzon, mensajeDashboard } = require('../lib/trial');
@@ -1301,7 +1301,9 @@ function createWebhookHandler(procesarMensajeLibre) {
       }
     } else if (cmd === '/dashboard' || cmd === '/app') {
       respuesta = mensajeDashboard(usuario);
-    } else if (cmd === '/soporte' || cmd === '/humano') {
+    } else if (cmd === '/soporte' || cmd === '/humano' || pideSoporteSinBarra(msg)) {
+      // "soporte" sin barra: el fallback dice /soporte en negrita y la barra no se lee. Ver
+      // `pideSoporteSinBarra`.
       // Usuario abre modo soporte: a partir de aquí sus mensajes van al equipo, no al bot.
       const r = await abrirSesion({ usuarioId: usuario.id, whatsapp: from, nombre: usuario.nombre });
       // **Sin ticket NO hay modo soporte, y anunciarlo igual es la mitad de la mentira.** El
