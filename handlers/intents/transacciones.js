@@ -124,6 +124,19 @@ function detectarQuerySinMonto(msg) {
   if ((reCualGasto.test(m) || reCuanto.test(m)) && reMenor.test(m)) {
     return { intencion: 'ver_gasto_menor', datos: {} };
   }
+  // Filtro por categoría ANTES que el periodo (D-categoria, 13-dic-2026): "cuánto gasté en comida
+  // este mes" caía en el total del mes entero porque `mesPalabra` ganaba primero, y "…esta semana"
+  // en el resumen de la semana. Con hoy/ayer no: `listar_gastos_dia` no filtra por categoría y
+  // `ver_total_gastado` no tiene periodo de un día, así que ahí sigue mandando el día.
+  // Solo con UNA categoría y sin exclusión ni "total": "ropa y comida", "sin contar el alquiler"
+  // o "en total, comida incluida" no son una categoría, y contestar una sola respondía otra
+  // pregunta (revisión adversarial). Esos siguen al total del periodo, como antes.
+  if (reCuanto.test(m) && reGasto.test(m) && !(hoy || ayer) && !/\b(sin|excepto|salvo|menos|aparte|total)\b/.test(m)) {
+    const cats = [...new Set(CATEGORY_ALIASES.filter(([re]) => re.test(m)).map(([, cat]) => cat))];
+    if (cats.length === 1) {
+      return { intencion: 'ver_total_gastado', datos: { categoria: cats[0], periodo: semana ? 'semana' : 'mes' } };
+    }
+  }
   if (reCuanto.test(m) && reGasto.test(m) && (hoy || ayer)) {
     return { intencion: 'listar_gastos_dia', datos: {} };
   }
@@ -132,14 +145,6 @@ function detectarQuerySinMonto(msg) {
   }
   if (reCuanto.test(m) && reGasto.test(m) && mesPalabra) {
     return { intencion: 'ver_total_gastado', datos: { periodo: 'mes' } };
-  }
-  // Filtro por categoría: "cuánto he gastado en comida", "cuánto llevo en taxi"
-  if (reCuanto.test(m) && reGasto.test(m)) {
-    for (const [re, cat] of CATEGORY_ALIASES) {
-      if (re.test(m)) {
-        return { intencion: 'ver_total_gastado', datos: { categoria: cat, periodo: 'mes' } };
-      }
-    }
   }
   return null;
 }

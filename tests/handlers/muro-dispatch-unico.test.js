@@ -112,7 +112,9 @@ describe('el muro tiene un solo camino de dispatch', () => {
       [path.join('handlers', 'message-processor.js')]: 2,      // primario + continuación
       [path.join('handlers', 'intents', 'transacciones.js')]: 3, // los dos redirects + varios montos → corregir_multiple
       [path.join('handlers', 'intents', 'presupuestos.js')]: 1,  // ver_balance → ver_presupuesto
-      [path.join('handlers', 'intents', 'gastos.js')]: 1,        // categoría sin categoría → desglose del mes
+      // categoría sin categoría → desglose del mes; mes con categoría → la categoría; semana con
+      // categoría → su total (D-categoria, 13-dic-2026)
+      [path.join('handlers', 'intents', 'gastos.js')]: 3,
     };
     const real = {};
     for (const [f] of Object.entries(esperado)) {

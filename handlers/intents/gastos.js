@@ -43,6 +43,61 @@ const MSG_LECTURA_CAIDA = 'No pude consultar tus movimientos en este momento. In
 const LECTURA_CAIDA_TAG = 'LECTURA_CAIDA';
 
 /**
+ * La categoría que pidió la persona (D-categoria, 13-dic-2026).
+ *
+ * El system prompt del clasificador lista las categorías sin tilde ("Alimentacion",
+ * "Educacion"), así que eso es lo que llega en `datos.categoria` cuando alguien pregunta "cuánto
+ * gasté en comida". La base guarda lo que resuelve `resolverCategoriaPersistida` al escribir por
+ * WhatsApp (`Alimentación`). Comparar solo el crudo contestaba cero: `ilike` ignora mayúsculas
+ * pero no tildes, y el `includes` de `ver_total_gastado` tampoco.
+ *
+ * Devuelve las DOS formas y se busca en ese orden, crudo primero: la webapp no normaliza, así que
+ * una categoría propia "Viajes" creada ahí tiene filas `Viajes` aunque el mapa la colapse a
+ * `Otros` (revisión adversarial). El crudo es lo que se buscaba antes; el resuelto es el
+ * respaldo. `canonica` dice si el resuelto es una categoría del sistema: solo esas reenrutan
+ * un resumen de mes o semana (una subcategoría como "delivery" o un "Todos" lo vaciarían).
+ *
+ * `null` si no vino categoría (o vino vacía): ahí cada intent sigue como antes.
+ */
+function categoriaPedida(datos) {
+  const cruda = datos && typeof datos.categoria === 'string' ? datos.categoria.trim() : '';
+  if (!cruda) return null;
+  const { resolverCategoriaPersistida } = require('../../services/categories');
+  const { CATEGORIAS_VALIDAS } = require('../../lib/constants');
+  const resuelta = resolverCategoriaPersistida(cruda);
+  const nombres = plano(resuelta) === plano(cruda) ? [resuelta] : [cruda, resuelta];
+  return { nombres, resuelta, canonica: CATEGORIAS_VALIDAS.has(resuelta) };
+}
+
+/**
+ * Las filas de la categoría pedida y el nombre con que se encontró. Primero coincidencia EXACTA
+ * (sin tildes ni mayúsculas), crudo antes que resuelto, y gana el primero con filas; después
+ * parcial: "comida" no puede quedarse con una categoría propia "Comida casera" si existe
+ * `Alimentación`, y "Alimentacion" encuentra `Alimentación` sin pasar por el mapa. Sin
+ * coincidencia, filas vacías y el resuelto.
+ *
+ * Las dos formas NO se suman, a propósito. El mapa colapsa con pérdida ("Viajes" → `Otros`,
+ * "Auto" → `Transporte`), y sumar le contestaría a "cuánto en viajes" con viajes más todo lo
+ * demás. Medido en producción el 13-dic-2026: 47 gastos en `Viajes` (1 persona) y 117 en `Auto`
+ * (2), contra 0 en `Comida`, que era el caso a favor de sumar.
+ */
+function filtrarPorCategoria(txs, pedida) {
+  const buscados = pedida.nombres.map(plano);
+  for (const buscado of buscados) {
+    const filas = txs.filter(t => plano(t.categoria) === buscado);
+    if (filas.length) return { filas, nombre: filas[0].categoria };
+  }
+  for (const buscado of buscados) {
+    const filas = txs.filter(t => plano(t.categoria).includes(buscado));
+    if (filas.length) return { filas, nombre: filas[0].categoria };
+  }
+  return { filas: [], nombre: pedida.resuelta };
+}
+
+/** Sin tildes ni mayúsculas: para comparar dos nombres de categoría en memoria. */
+function plano(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+
+/**
  * Los tres sitios de este archivo cuya lectura vive UNA funcion mas abajo, en
  * `obtenerGastosMes` / `obtenerGastosSemana`, que desde el item 8 LANZAN cuando la lectura
  * cae. No son de los dieciseis y se agregan igual, por una razon puntual: sin esto
@@ -91,6 +146,16 @@ module.exports = {
     switch (intencion) {
 
       case 'listar_gastos_mes': {
+        // "cuanto gaste en comida este mes?" llega como `month` CON categoría (3 de 3 en
+        // qa-e2e/probe-consulta-categoria.mjs) y este resumen la ignoraba: la persona preguntaba
+        // por comida y recibía el mes entero (caso real, 20-ago-2026). La lista de una categoría
+        // en un mes ya existe. Por `dispatchIntent` y no llamando al handler: el muro vive ahí.
+        const pedidaMes = categoriaPedida(datos);
+        if (pedidaMes && pedidaMes.canonica) {
+          const { dispatchIntent } = require('../intent-registry');
+          const dCat = await dispatchIntent({ intencion: 'listar_gastos_categoria', msg, datos, usuario, from, ctx });
+          if (dCat.manejado) return dCat.respuesta;
+        }
         const fechaMinLgm = getHistoryDateLimit(usuario);
         // Si tiene 2+ cuentas Gmail y modo separado, mostrar por cuenta
         const cuentasGm = await obtenerCuentasGmail(usuario.id);
@@ -144,6 +209,14 @@ module.exports = {
       }
 
       case 'listar_gastos_semana': {
+        // Lo mismo que en el mes: "¿y en comida esta semana?" llega como `week` con categoría.
+        // El total de una categoría en la semana es `ver_total_gastado`.
+        const pedidaSem = categoriaPedida(datos);
+        if (pedidaSem && pedidaSem.canonica) {
+          const { dispatchIntent } = require('../intent-registry');
+          const dSemCat = await dispatchIntent({ intencion: 'ver_total_gastado', msg, datos: { ...datos, periodo: 'semana' }, usuario, from, ctx });
+          if (dSemCat.manejado) return dSemCat.respuesta;
+        }
         const rSem = await leerOMensaje(() => obtenerGastosSemana(usuario.id), { intencion, usuarioId: usuario.id });
         if (rSem.caida) return MSG_LECTURA_CAIDA;
         const txsSem = rSem.txs;
@@ -219,14 +292,14 @@ module.exports = {
 
       case 'listar_gastos_categoria': {
         const fechaMinLgc = getHistoryDateLimit(usuario);
-        const cat = datos.categoria;
+        const pedida = categoriaPedida(datos);
         // Sin categoría, "por categoría" pide el DESGLOSE, no una categoría puntual. Antes se
         // repreguntaba "Dime la categoria" sin guardar estado, y la respuesta ("Todos quiero")
         // volvía a clasificarse igual: bucle, y la persona se fue (95aaa7dd, 11-ago-2026). El
         // desglose por categoría con su % ya lo arma `listar_gastos_mes`. Vía `dispatchIntent`
         // y no llamando al handler directo: el muro vive adentro del dispatch
         // (muro-dispatch-unico.test.js).
-        if (!cat) {
+        if (!pedida) {
           const { dispatchIntent } = require('../intent-registry');
           const dMes = await dispatchIntent({ intencion: 'listar_gastos_mes', msg, datos, usuario, from, ctx });
           if (dMes.manejado) return dMes.respuesta;
@@ -237,17 +310,22 @@ module.exports = {
         const desde = anio + '-' + String(mes).padStart(2,'0') + '-01';
         if (fechaMinLgc && desde < fechaMinLgc) return '🔒 Tu plan gratuito solo muestra el último mes de historial.\n\nEscribe */premium* para desbloquear todo tu historial.';
         const hasta = anio + '-' + String(mes).padStart(2,'0') + '-' + String(ultimoDiaMes(anio, mes)).padStart(2,'0');
-        const { data: txs, error: errCat } = await todasLasFilas((ini, fin, primera) => supabase.from('transacciones').select('*', primera ? { count: 'exact' } : undefined)
-          .eq('usuario_id', usuario.id).ilike('categoria', '%' + cat + '%')
+        // El mes entero y el filtro en memoria (`filtrarPorCategoria`): `ilike` no ignora tildes,
+        // así que "Alimentacion" no encontraba `Alimentación` (D-categoria, 13-dic-2026).
+        const { data: txsMesCat, error: errCat } = await todasLasFilas((ini, fin, primera) => supabase.from('transacciones').select('*', primera ? { count: 'exact' } : undefined)
+          .eq('usuario_id', usuario.id)
           .gte('fecha', desde).lte('fecha', hasta).order('fecha', { ascending: false }).order('id', { ascending: false })
           .range(ini, fin), (t) => t.id);
         // "No encontre gastos en Alimentacion" sobre una lectura caida no es un vacio: es una
         // afirmacion sobre una categoria concreta, y de las que llevan a la gente a
         // re-registrar lo que ya estaba.
         if (errCat) {
-          log.warn({ tag: LECTURA_CAIDA_TAG, intencion, usuarioId: usuario.id, categoria: cat, err: errCat.message }, 'listar_gastos_categoria: no se pudo leer transacciones');
+          log.warn({ tag: LECTURA_CAIDA_TAG, intencion, usuarioId: usuario.id, categoria: pedida.resuelta, err: errCat.message }, 'listar_gastos_categoria: no se pudo leer transacciones');
           return MSG_LECTURA_CAIDA;
         }
+        // Solo gastos, como `ver_total_gastado`: la respuesta dice "Gastos en X", y desde que mes y
+        // semana reenrutan acá un ingreso guardado en `Otros` se sumaba como gasto.
+        const { filas: txs, nombre: cat } = filtrarPorCategoria((txsMesCat || []).filter(t => t.tipo !== 'ingreso'), pedida);
         if (!txs || txs.length === 0) return 'No encontre gastos en *' + cat + '* para ' + mE[mes] + ' ' + anio + '.';
         const total = txs.reduce((s,t) => s + parseFloat(t.monto_pen || t.monto), 0);
         const emojiCat = getEmojiCategoria(cat) || '';
@@ -275,11 +353,12 @@ module.exports = {
       case 'ver_total_gastado': {
         const fechaMinVt = getHistoryDateLimit(usuario);
         const periodoVt = datos.periodo || 'mes';
-        const catVt = datos.categoria;
+        const pedidaVt = categoriaPedida(datos);
         const rVt = await leerOMensaje(() => (periodoVt === 'semana' ? obtenerGastosSemana(usuario.id, fechaMinVt) : obtenerGastosMes(usuario.id, fechaMinVt)), { intencion, usuarioId: usuario.id, periodo: periodoVt });
         if (rVt.caida) return MSG_LECTURA_CAIDA;
         let txsVt = rVt.txs;
-        if (catVt) txsVt = txsVt.filter(t => (t.categoria||'').toLowerCase().includes(catVt.toLowerCase()));
+        let catVt = null;
+        if (pedidaVt) ({ filas: txsVt, nombre: catVt } = filtrarPorCategoria(txsVt, pedidaVt));
         const totalVt = txsVt.reduce((s,t) => s + parseFloat(t.monto_pen || t.monto || 0), 0);
         return 'Llevas *S/ ' + totalVt.toFixed(2) + '* ' + (catVt ? 'en ' + catVt + ' ' : '') + (periodoVt === 'semana' ? 'esta semana' : 'este mes') + ' (' + txsVt.length + ' movimientos).';
       }

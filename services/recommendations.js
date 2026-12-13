@@ -31,9 +31,11 @@ function cargarPromptRecomendaciones() {
     throw new Error('No se pudo leer el prompt de recomendaciones en ' + PROMPT_RECOM_PATH + ': '
       + e.message + ' — sin él, las recomendaciones IA caen en silencio al fallback.');
   }
-  // Los 3 placeholders que el código inyecta abajo. Si el archivo pierde alguno, el modelo
+  // Los placeholders que el código inyecta abajo. Si el archivo pierde alguno, el modelo
   // recibiría un "{SCORE_ACTUAL}" literal y hablaría del score equivocado.
-  const faltantes = ['NOMBRE_USUARIO', 'SCORE_ACTUAL', 'SCORE_MES_ANTERIOR']
+  // MES_ACTUAL y MES_ANTERIOR nombran los meses de los ejemplos: sin ellos, el ejemplo vuelve a
+  // decir un mes fijo y el modelo lo copia (D-recomendaciones, 13-dic-2026).
+  const faltantes = ['NOMBRE_USUARIO', 'SCORE_ACTUAL', 'SCORE_MES_ANTERIOR', 'MES_ACTUAL', 'MES_ANTERIOR']
     .filter(p => !raw.includes('{' + p + '}'));
   if (faltantes.length) {
     throw new Error('Prompt de recomendaciones sin los placeholders esperados: ' + faltantes.join(', '));
@@ -87,13 +89,26 @@ function simularScore(gastosActuales, ingresos, presExcedidos, reduccion, quitaE
 // ═══════════════════════════════════════════════════════════════
 // DATA BUILDER — Arma el JSON completo del usuario desde Supabase
 // ═══════════════════════════════════════════════════════════════
-async function construirDatosUsuario(usuarioId) {
+const MESES_NOMBRE = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
+  'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+/**
+ * `mesCerrado` (D-recomendaciones, 13-dic-2026): analizar el mes que ACABA de cerrar en vez del
+ * que está en curso. Es lo que pide el resumen mensual, que sale el día 1 a las 9am: sin esto
+ * analizaba el mes nuevo, con un día y casi sin datos, contra el que cerró, y 28 de 51
+ * recomendaciones mensuales (oct a dic-2026) le dijeron a la persona que no había registrado
+ * nada. El default sigue siendo el mes en curso: lo leen el score, las metas y las alertas.
+ */
+async function construirDatosUsuario(usuarioId, { mesCerrado = false } = {}) {
   const hoy = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Lima' }));
-  const mesActual = hoy.getMonth() + 1;
-  const anioActual = hoy.getFullYear();
+  let mesActual = hoy.getMonth() + 1;
+  let anioActual = hoy.getFullYear();
+  if (mesCerrado) {
+    if (mesActual === 1) { mesActual = 12; anioActual -= 1; } else { mesActual -= 1; }
+  }
   const primeroDeMes = anioActual + '-' + String(mesActual).padStart(2, '0') + '-01';
   const diasMes = new Date(anioActual, mesActual, 0).getDate();
-  const diaActual = hoy.getDate();
+  const diaActual = mesCerrado ? diasMes : hoy.getDate();
   const diasRestantes = diasMes - diaActual;
   // Cota SUPERIOR del mes en curso. Sin ella, `.gte(primeroDeMes)` metía una tx con
   // fecha FUTURA (un ingreso tipeado con el año siguiente, un gasto de agosto) dentro
@@ -109,6 +124,15 @@ async function construirDatosUsuario(usuarioId) {
   const primeroMesAnt = anioAnt + '-' + String(mesAnt).padStart(2, '0') + '-01';
   const ultimoDiaAnt = new Date(anioAnt, mesAnt, 0).getDate();
   const finMesAnt = anioAnt + '-' + String(mesAnt).padStart(2, '0') + '-' + String(ultimoDiaAnt).padStart(2, '0');
+  // El MISMO tramo del mes anterior: del 1 al día de hoy (o a su último día, si es más corto).
+  // Comparar un mes en curso contra el anterior completo hacía que el día 13 casi cualquiera
+  // "redujera" sus gastos un 60-80%: 3 de 7 recomendaciones reales lo afirmaron. Con el mes
+  // cerrado, el tramo es el mes anterior entero.
+  // Con el mes cerrado el anterior entra ENTERO aunque sea más largo (noviembre contra los 31
+  // días de octubre): acotarlo al último día del cerrado dejaba afuera el 31 en 5 de 12 meses.
+  const diaTramoAnt = mesCerrado ? ultimoDiaAnt : Math.min(diaActual, ultimoDiaAnt);
+  const tramoCompleto = mesCerrado || diaTramoAnt === ultimoDiaAnt;
+  const finTramoAnt = anioAnt + '-' + String(mesAnt).padStart(2, '0') + '-' + String(diaTramoAnt).padStart(2, '0');
 
   // Queries paralelas.
   // Los `error` NO se descartan: este objeto alimenta el 45% del Neto Score
@@ -134,7 +158,7 @@ async function construirDatosUsuario(usuarioId) {
       .eq('tipo', 'gasto').gte('fecha', primeroMesAnt).lte('fecha', finMesAnt).order('id').range(ini, fin), (t) => t.id),
     todasLasFilas((ini, fin, primera) => supabase.from('transacciones').select('id, monto, monto_pen', primera ? { count: 'exact' } : undefined).eq('usuario_id', usuarioId)
       .eq('tipo', 'ingreso').gte('fecha', primeroDeMes).lte('fecha', finDeMes).order('id').range(ini, fin), (t) => t.id),
-    todasLasFilas((ini, fin, primera) => supabase.from('transacciones').select('id, monto, monto_pen', primera ? { count: 'exact' } : undefined).eq('usuario_id', usuarioId)
+    todasLasFilas((ini, fin, primera) => supabase.from('transacciones').select('id, monto, monto_pen, fecha', primera ? { count: 'exact' } : undefined).eq('usuario_id', usuarioId)
       .eq('tipo', 'ingreso').gte('fecha', primeroMesAnt).lte('fecha', finMesAnt).order('id').range(ini, fin), (t) => t.id),
     supabase.from('presupuestos').select('*').eq('usuario_id', usuarioId)
       .eq('mes', mesActual).eq('anio', anioActual),
@@ -153,6 +177,10 @@ async function construirDatosUsuario(usuarioId) {
   const totalIngresos = (ingresosMes || []).reduce((s, t) => s + parseFloat(t.monto_pen || t.monto), 0);
   const totalGastosAnt = gastosAnt.reduce((s, t) => s + parseFloat(t.monto_pen || t.monto), 0);
   const totalIngresosAnt = (ingresosMesAnt || []).reduce((s, t) => s + parseFloat(t.monto_pen || t.monto), 0);
+  const enTramoAnt = (t) => !t.fecha || t.fecha <= finTramoAnt;
+  const gastosAntTramo = gastosAnt.filter(enTramoAnt);
+  const totalGastosAntTramo = gastosAntTramo.reduce((s, t) => s + parseFloat(t.monto_pen || t.monto), 0);
+  const totalIngresosAntTramo = (ingresosMesAnt || []).filter(enTramoAnt).reduce((s, t) => s + parseFloat(t.monto_pen || t.monto), 0);
 
   // Categorías del mes actual
   const porCat = {};
@@ -166,11 +194,17 @@ async function construirDatosUsuario(usuarioId) {
     porCat[c].subs[sub] = (porCat[c].subs[sub] || 0) + m;
   });
 
-  // Categorías del mes anterior
+  // Categorías del mes anterior: completo (lo que leen las alertas de gasto) y el mismo tramo
+  // (lo que ve el modelo de recomendaciones; ver `datosParaModelo`).
   const porCatAnt = {};
   gastosAnt.forEach(t => {
     const c = t.categoria || 'Otros';
     porCatAnt[c] = (porCatAnt[c] || 0) + parseFloat(t.monto_pen || t.monto);
+  });
+  const porCatAntTramo = {};
+  gastosAntTramo.forEach(t => {
+    const c = t.categoria || 'Otros';
+    porCatAntTramo[c] = (porCatAntTramo[c] || 0) + parseFloat(t.monto_pen || t.monto);
   });
 
   // Presupuestos con estado.
@@ -204,6 +238,8 @@ async function construirDatosUsuario(usuarioId) {
     .map(([nombre, data]) => {
       const montoAnt = porCatAnt[nombre] || 0;
       const variacion = montoAnt > 0 ? Math.round(((data.monto - montoAnt) / montoAnt) * 100) : null;
+      const montoAntTramo = porCatAntTramo[nombre] || 0;
+      const variacionTramo = montoAntTramo > 0 ? Math.round(((data.monto - montoAntTramo) / montoAntTramo) * 100) : null;
       const pres = presConEstado.find(p => p.categoria === nombre);
       const subsTop = Object.entries(data.subs)
         .sort((a, b) => b[1] - a[1])
@@ -215,6 +251,8 @@ async function construirDatosUsuario(usuarioId) {
         porcentaje_del_total: totalGastos > 0 ? Math.round((data.monto / totalGastos) * 100) : 0,
         monto_mes_anterior: Math.round(montoAnt * 100) / 100,
         variacion_porcentual: variacion,
+        monto_mes_anterior_mismo_tramo: Math.round(montoAntTramo * 100) / 100,
+        variacion_mismo_tramo: variacionTramo,
         presupuesto: pres ? pres.limite : null,
         presupuesto_usado_pct: pres ? pres.porcentaje_usado : null,
         transacciones: data.txs,
@@ -299,6 +337,9 @@ async function construirDatosUsuario(usuarioId) {
   const scoreAnterior = totalIngresosAnt > 0 || totalGastosAnt > 0
     ? calcularScore(totalGastosAnt, totalIngresosAnt, presExcedidosAnt)
     : null;
+  const scoreAnteriorTramo = totalIngresosAntTramo > 0 || totalGastosAntTramo > 0
+    ? calcularScore(totalGastosAntTramo, totalIngresosAntTramo, presExcedidosAnt)
+    : null;
 
   const gastoDiarioPromedio = diaActual > 0 ? totalGastos / diaActual : 0;
   const proyeccionCierre = gastoDiarioPromedio * diasMes;
@@ -312,9 +353,20 @@ async function construirDatosUsuario(usuarioId) {
   }
 
   return {
+    periodo: {
+      mes: MESES_NOMBRE[mesActual] + ' ' + anioActual,
+      estado: mesCerrado ? 'cerrado' : 'en curso',
+      dia: diaActual,
+      dias_del_mes: diasMes,
+      mes_comparado: MESES_NOMBRE[mesAnt] + ' ' + anioAnt,
+      tramo_comparado: tramoCompleto
+        ? MESES_NOMBRE[mesAnt] + ' completo'
+        : 'del 1 al ' + diaTramoAnt + ' de ' + MESES_NOMBRE[mesAnt],
+    },
     usuario: {
       score_actual: scoreActual,
       score_mes_anterior: scoreAnterior,
+      score_mes_anterior_mismo_tramo: scoreAnteriorTramo,
       score_tendencia: scoreAnterior === null ? 'nuevo' : scoreActual > scoreAnterior ? 'subiendo' : scoreActual < scoreAnterior ? 'bajando' : 'estable'
     },
     mes_actual: {
@@ -353,9 +405,11 @@ async function construirDatosUsuario(usuarioId) {
       total_mensual_usd: suscripcionesData.total_mensual_usd,
       cantidad: suscripcionesData.suscripciones_detectadas.length,
     },
+    // Contra el MISMO tramo del mes anterior (ver `finTramoAnt`). Ningún otro módulo la lee.
     comparativa_mensual: {
-      mes_actual_vs_anterior: totalGastosAnt > 0 ? Math.round(((totalGastos - totalGastosAnt) / totalGastosAnt) * 100) : null,
-      gastos_mes_anterior: Math.round(totalGastosAnt * 100) / 100
+      mes_actual_vs_anterior: totalGastosAntTramo > 0 ? Math.round(((totalGastos - totalGastosAntTramo) / totalGastosAntTramo) * 100) : null,
+      gastos_mes_anterior: Math.round(totalGastosAntTramo * 100) / 100,
+      gastos_mes_anterior_completo: Math.round(totalGastosAnt * 100) / 100
     },
     _internos: {
       totalGastos,
@@ -366,12 +420,44 @@ async function construirDatosUsuario(usuarioId) {
   };
 }
 
+/**
+ * Lo que ve el modelo: UNA sola comparativa por categoría, la del mismo tramo, con los nombres de
+ * campo que el prompt documenta. Si viera también la del mes completo elegiría el número que más
+ * llama la atención, que en un mes en curso es casi siempre una "reducción" que no ocurrió.
+ * `_internos` es para la mini-recomendación y no se manda.
+ */
+function datosParaModelo(datos) {
+  const { _internos, usuario, categorias, comparativa_mensual, ...resto } = datos;
+  return {
+    ...resto,
+    usuario: {
+      score_actual: usuario.score_actual,
+      score_mes_anterior: usuario.score_mes_anterior_mismo_tramo,
+      score_tendencia: usuario.score_mes_anterior_mismo_tramo === null ? 'nuevo'
+        : usuario.score_actual > usuario.score_mes_anterior_mismo_tramo ? 'subiendo'
+        : usuario.score_actual < usuario.score_mes_anterior_mismo_tramo ? 'bajando' : 'estable',
+    },
+    categorias: categorias.map(({ monto_mes_anterior_mismo_tramo, variacion_mismo_tramo, monto_mes_anterior, variacion_porcentual, ...c }) => ({
+      ...c,
+      monto_mes_anterior: monto_mes_anterior_mismo_tramo,
+      variacion_porcentual: variacion_mismo_tramo,
+    })),
+    comparativa_mensual: {
+      mes_actual_vs_anterior: comparativa_mensual.mes_actual_vs_anterior,
+      gastos_mes_anterior: comparativa_mensual.gastos_mes_anterior,
+    },
+  };
+}
+
 // ═══════════════════════════════════════════════════════════════
 // GENERADOR DE RECOMENDACIONES — Llama GPT con el prompt + datos
 // ═══════════════════════════════════════════════════════════════
 async function generarRecomendaciones(usuarioId, nombreUsuario, variante) {
   try {
-    const datos = await construirDatosUsuario(usuarioId);
+    // El resumen mensual sale el día 1: lo que corresponde analizar es el mes que cerró.
+    const datosCompletos = await construirDatosUsuario(usuarioId, { mesCerrado: variante === 'mensual' });
+    const datos = datosParaModelo(datosCompletos);
+    const mesNombre = (s) => s.split(' ')[0];
 
     // Adaptar instrucción según variante
     let instruccionVariante = '';
@@ -402,7 +488,11 @@ async function generarRecomendaciones(usuarioId, nombreUsuario, variante) {
           content: PROMPT_RECOM
             .replace(/\{NOMBRE_USUARIO\}/g, nombreUsuario || 'amigo')
             .replace(/\{SCORE_ACTUAL\}/g, String(datos.usuario.score_actual))
-            .replace(/\{SCORE_MES_ANTERIOR\}/g, String(datos.usuario.score_mes_anterior || 'N/A'))
+            .replace(/\{SCORE_MES_ANTERIOR\}/g, String(datos.usuario.score_mes_anterior ?? 'N/A'))
+            // Los ejemplos del prompt nombran meses con estos placeholders: con "marzo" y
+            // "febrero" escritos, el modelo los copiaba en diciembre.
+            .replace(/\{MES_ACTUAL\}/g, mesNombre(datos.periodo.mes))
+            .replace(/\{MES_ANTERIOR\}/g, mesNombre(datos.periodo.mes_comparado))
         },
         {
           role: 'user',
