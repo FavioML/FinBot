@@ -223,3 +223,27 @@ module.exports = {
 };
 
 module.exports.preguntaPorCategoria = preguntaPorCategoria;
+
+/**
+ * El ÚNICO mes que nombra el mensaje ("el mes pasado", "noviembre", "este mes"), o null si no nombra
+ * ninguno o nombra más de uno. Lo usa `comparar_meses` para devolver a `ver_gasto_mayor` una
+ * pregunta de un solo mes que el clasificador leyó como comparación.
+ */
+const MESES_RE = MESES_LARGO.map((m) => m === 'septiembre' ? 'sep?tiembre' : m);
+function mesUnicoDelTexto(msg, mesActual, anioActual) {
+  const m = String(msg || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const hallados = [];
+  if (/\bmes\s+(pasado|anterior)\b/.test(m)) hallados.push(mesActual === 1 ? { mes: 12, anio: anioActual - 1 } : { mes: mesActual - 1, anio: anioActual });
+  if (/\b(este|del)\s+mes\b|\bmes\s+actual\b/.test(m)) hallados.push({ mes: mesActual, anio: anioActual });
+  MESES_RE.forEach((re, i) => { if (new RegExp('\\b' + re + '\\b').test(m)) hallados.push({ mes: i + 1, anio: i + 1 > mesActual ? anioActual - 1 : anioActual }); });
+  const distintos = [...new Map(hallados.map((h) => [h.anio * 100 + h.mes, h])).values()];
+  return distintos.length === 1 ? distintos[0] : null;
+}
+
+/** "¿En qué gasté más el mes pasado?" es una pregunta de UN mes aunque el clasificador la lea como comparación. */
+function esRankingDeUnMes(msg) {
+  const m = String(msg || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return preguntaPorCategoria(msg) && !/\b(compar\w*|vs|versus|contra|diferencia|frente\s+a|respecto)\b/.test(m);
+}
+module.exports.mesUnicoDelTexto = mesUnicoDelTexto;
+module.exports.esRankingDeUnMes = esRankingDeUnMes;

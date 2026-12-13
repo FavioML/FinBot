@@ -182,3 +182,28 @@ describe('ver_balance · "cómo voy con mis presupuestos" son los presupuestos',
     expect(r).toMatch(/Balance Dic/);
   });
 });
+
+describe('comparar_meses · "en qué gasté más el mes pasado" es el ranking de un mes', () => {
+  // Medido en producción el 13-dic-2026 por el webhook real: justo después de "¿En qué gasté más
+  // este mes?", el clasificador mandó "en que gaste mas el mes pasado" a compare_months y la
+  // respuesta fue "Dic vs Nov".
+  const utilidades = require('../../handlers/intents/utilidades');
+  const usuario = { id: 'u-1', plan: 'premium', trial_estado: 'convertido' };
+  const comparar = (msg, datos = {}) => utilidades.handle({ intencion: 'comparar_meses', msg, datos, usuario, from: '51999', ctx: { ...ctx(), mE: { 11: 'Nov', 12: 'Dic' } } });
+
+  it('responde el ranking de noviembre', async () => {
+    const r = await comparar('en que gaste mas el mes pasado', { mes1: 12, mes2: 11 });
+    expect(r).toMatch(/Salud, S\/ 900\.00/);
+    expect(r).not.toMatch(/vs/);
+  });
+
+  it('control: "compara este mes con el pasado" sigue siendo la comparación', async () => {
+    const r = await comparar('compara en qué gasté más este mes vs el pasado', { mes1: 12, mes2: 11 });
+    expect(r).toMatch(/Dic vs Nov/);
+  });
+
+  it('control: con dos meses nombrados sigue siendo la comparación', async () => {
+    const r = await comparar('en qué gasté más en noviembre y diciembre', { mes1: 12, mes2: 11 });
+    expect(r).toMatch(/Dic vs Nov/);
+  });
+});

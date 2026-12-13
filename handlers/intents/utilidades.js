@@ -103,6 +103,19 @@ module.exports = {
       }
 
       case 'comparar_meses': {
+        // "en qué gasté más el mes pasado", justo después de preguntarlo por este mes, el clasificador
+        // la lee como comparación (medido en producción el 13-dic-2026 con el webhook real). Si no
+        // hay palabra de comparación y el mensaje nombra UN solo mes, es el ranking de ese mes.
+        try {
+          const { esRankingDeUnMes, mesUnicoDelTexto } = require('./analytics');
+          const unMes = esRankingDeUnMes(msg) ? mesUnicoDelTexto(msg, mesActual, anioActual) : null;
+          if (unMes) {
+            const { dispatchIntent } = require('../intent-registry');
+            log.info({ tag: 'QUERY_REDIRECT', from: 'comparar_meses', to: 'ver_gasto_mayor', msg: (msg || '').substring(0, 80) }, 'Ranking de un mes leído como comparación');
+            const dMay = await dispatchIntent({ intencion: 'ver_gasto_mayor', msg, datos: unMes, usuario, from, ctx });
+            if (dMay.manejado) return dMay.respuesta;
+          }
+        } catch (eRedirCmp) { log.warn({ tag: 'QUERY_REDIRECT', err: eRedirCmp.message }, 'Redirect comparar_meses → ver_gasto_mayor falló'); }
         try {
           const mes1 = datos.mes1 || mesActual;
           const anio1 = datos.anio1 || anioActual;
