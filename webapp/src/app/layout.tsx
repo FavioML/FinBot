@@ -41,7 +41,12 @@ export const metadata: Metadata = {
   title: "NETO — Dashboard financiero | Tu app de gastos",
   description:
     "Tu dashboard financiero personal. Visualiza gastos, ingresos, presupuestos, metas y score financiero. Anota por WhatsApp o desde la app.",
-  icons: { icon: "/neto-icon.png", apple: "/neto-icon.png" },
+  // `apple` es un PNG aparte, opaco y a sangre: iOS rellena con negro la transparencia y redondea
+  // por su cuenta, así que el `neto-icon.png` (esquinas transparentes) salía con borde negro.
+  icons: {
+    icon: "/neto-icon.png",
+    apple: { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+  },
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
