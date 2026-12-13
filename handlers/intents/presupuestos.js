@@ -108,20 +108,36 @@ module.exports = {
           // 'registrar_manual' en transacciones.js. Solo reroutea si el detector
           // resuelve a ver_presupuesto — el resto (saldo/balance directo, totales,
           // gasto mayor/menor) cae al flujo normal de ver_balance.
+          let fuePresupuesto = false;
           try {
             const { detectarQuerySinMonto } = require('./transacciones');
-            const redirectBal = detectarQuerySinMonto(msg);
+            let redirectBal = detectarQuerySinMonto(msg);
+            // "cómo voy con mis presupuestos" no dice "cuánto me queda" y el detector no la ve,
+            // pero el clasificador la manda acá (la tool describe balance como "cuánto le queda").
+            // Si el mensaje nombra presupuestos y no pide saldo ni balance, la pregunta es por los
+            // presupuestos (13-dic-2026, caso L25 de la evaluación agente vs router).
+            // (Un mensaje que dice "saldo" o "balance" no llega acá con `redirectBal` vacío: el detector
+            // ya lo devolvió como `ver_balance`, así que sigue siendo balance.)
+            if (!redirectBal && /presupuesto/i.test(msg || '')) {
+              redirectBal = { intencion: 'ver_presupuesto', datos: {} };
+            }
             if (redirectBal && redirectBal.intencion === 'ver_presupuesto') {
               // Vía `dispatchIntent` como los otros tres redirects (M21). Acá el muro ya
               // cortó antes —`ver_balance` también es lectura— así que hoy no cambia nada;
               // pasa por el dispatch para que la regla sea una sola y no dependa de que el
               // origen siga clasificado como lectura mañana.
+              fuePresupuesto = true;
               const { dispatchIntent } = require('../intent-registry');
               log.info({ tag: 'QUERY_REDIRECT', from: 'ver_balance', to: 'ver_presupuesto', msg: (msg||'').substring(0, 80) }, 'Query de presupuesto disfrazada como balance');
               const dBal = await dispatchIntent({ intencion: 'ver_presupuesto', msg, datos: redirectBal.datos, usuario, from, ctx });
               if (dBal.manejado) return dBal.respuesta;
             }
-          } catch(eRedirBal) { log.warn({ tag: 'QUERY_REDIRECT', err: eRedirBal.message }, 'Fallback redirect ver_balance falló'); }
+          } catch(eRedirBal) {
+            log.warn({ tag: 'QUERY_REDIRECT', err: eRedirBal.message }, 'Fallback redirect ver_balance falló');
+            // Si la pregunta era por los presupuestos y no se pudieron leer, contestar el balance
+            // sería responder otra cosa con cara de respuesta válida.
+            if (fuePresupuesto) return 'No pude leer tus presupuestos. Intenta de nuevo.';
+          }
 
           const mesBal = datos.mes || mesActual;
           const anioBal = datos.anio || anioActual;
@@ -173,12 +189,37 @@ module.exports = {
             throw errPresElim;
           }
           if (!presMes || !presMes.length) return 'No tienes presupuesto de *' + catElimP + '* este mes.';
-          const resPres = resolverNombre(catElimP, presMes, { nombreDe: (p) => p.categoria, ignorar: PALABRAS_DEL_DOMINIO.presupuesto });
+          // Un presupuesto por subcategoría se NOMBRA por su subcategoría: "elimina mi presupuesto
+          // de delivery" es Alimentación › Delivery. Hasta el 13-dic-2026 se resolvía solo contra
+          // `categoria`, así que respondía "No tienes presupuesto de delivery" con la fila ahí.
+          // Nombrar la fila por su subcategoría (y no por "categoría + subcategoría") deja que
+          // "alimentación" siga apuntando a la raíz sola en vez de preguntar entre las dos. Si
+          // nada coincide así, se prueba con el nombre completo ("alimentación delivery").
+          const etiquetaPres = (p) => p.categoria + (p.subcategoria ? ' › ' + p.subcategoria : '');
+          const opcionesPres = { ignorar: PALABRAS_DEL_DOMINIO.presupuesto };
+          let resPres = resolverNombre(catElimP, presMes, { ...opcionesPres, nombreDe: (p) => p.subcategoria || p.categoria });
+          if (resPres.estado === 'ninguno') {
+            const resCompleto = resolverNombre(catElimP, presMes, { ...opcionesPres, nombreDe: (p) => p.categoria + (p.subcategoria ? ' ' + p.subcategoria : '') });
+            // 'varios' también se adopta: con solo Alimentación › Delivery y Alimentación › Mercado,
+            // "elimina el de alimentación" tiene que preguntar cuál, no decir que no hay ninguno.
+            if (resCompleto.estado === 'uno' || resCompleto.estado === 'varios') resPres = resCompleto;
+          }
           if (resPres.estado === 'ninguno') return 'No tienes presupuesto de *' + catElimP + '* este mes.';
           if (resPres.estado !== 'uno' && !(resPres.estado === 'sin_nombre' && presMes.length === 1)) {
-            return mensajeNoResuelto(resPres, { ninguna: 'ningún presupuesto', cosas: 'presupuestos', dicho: catElimP, nombreDe: (p) => p.categoria });
+            return mensajeNoResuelto(resPres, { ninguna: 'ningún presupuesto', cosas: 'presupuestos', dicho: catElimP, nombreDe: etiquetaPres });
           }
           const presElim = resPres.estado === 'uno' ? resPres.filas : presMes;
+          // La misma subcategoría bajo dos raíces ("Delivery" en Alimentación y en Compras) es UN
+          // nombre con dos filas que son presupuestos distintos: se pregunta, no se borra el primero.
+          // Se comparan sin tildes ni mayúsculas: "Alimentación" y "Alimentacion" son la misma
+          // categoría escrita dos veces, y ahí se sigue como antes (la primera).
+          const sinTildes = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+          const etiquetasElim = [...new Map(presElim.map((p) => [sinTildes(etiquetaPres(p)), etiquetaPres(p)])).values()];
+          if (etiquetasElim.length > 1) {
+            return 'Tienes más de un presupuesto que se llama así: ' + etiquetasElim.map((e) => '*' + e + '*').join(', ') +
+              '.\n\n¿Cuál elimino? Dímelo con la categoría, por ejemplo _"elimina el presupuesto de ' + (etiquetasElim.find((e) => e.includes(' › ')) || etiquetasElim[0]).replace(' › ', ' ') + '"_.';
+          }
+          const nombrePresElim = etiquetaPres(presElim[0]);
           // Gemelo exacto de `eliminar_meta`, y con el mismo motivo para separar los dos malos:
           // el éxito recita el monto que era (`S/ 500`) desde la fila que se leyó arriba. Sobre
           // una fila que ya no está, esa cifra es un recibo de algo que no ocurrió acá.
@@ -186,12 +227,12 @@ module.exports = {
             supabase.from('presupuestos').delete().eq('id', presElim[0].id).select('id'),
             { sitio: 'eliminar_presupuesto', userId: usuario.id, campos: ['id'] });
           if (vDelPres === 'sin_fila') {
-            return 'El presupuesto de *' + presElim[0].categoria + '* ya no está.\n\n_Mira los que te quedan con "mis presupuestos"._';
+            return 'El presupuesto de *' + nombrePresElim + '* ya no está.\n\n_Mira los que te quedan con "mis presupuestos"._';
           }
           if (!entro(vDelPres)) {
             return 'No pude eliminar el presupuesto. Intenta de nuevo.';
           }
-          return '✅ Eliminé el presupuesto de *' + presElim[0].categoria + '* (era S/ ' + parseFloat(presElim[0].monto_limite).toFixed(0) + ').\n\n_Ya no recibirás alertas de esa categoría._';
+          return '✅ Eliminé el presupuesto de *' + nombrePresElim + '* (era S/ ' + parseFloat(presElim[0].monto_limite).toFixed(0) + ').\n\n_Ya no recibirás alertas de ' + (presElim[0].subcategoria ? 'esa subcategoría' : 'esa categoría') + '._';
         } catch(e) {
           log.error({ tag: 'ELIM_PRES', err: e.message }, 'Error eliminar presupuesto');
           return 'No pude eliminar el presupuesto. Intenta de nuevo.';
