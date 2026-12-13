@@ -495,7 +495,7 @@ async function procesarMensajeLibre(msg, usuario, from, opciones = {}) {
           if (agente.debeIntentar(intencion)) {
             const ra = await agente.atender({ msg, usuario, from, ctx, historialConv, registrar: modoAgente === 'on', intencionRouter: intencion });
             log.info({ tag: 'AGENTE', modo: modoAgente, router: intencion, derivar: !!ra.derivar, tools: ra.traza.filter((t) => t.tool).map((t) => t.tool), uso: ra.uso,
-              guardaRechazo: ra.guardaRechazo || null, respuesta: modoAgente === 'sombra' ? String(ra.respuesta || '').slice(0, 300) : undefined }, 'Agente');
+              guardaRechazo: ra.guardaRechazo || null, largo: String(ra.respuesta || '').length /* nunca el texto: lleva cifras de la persona y los logs no pasan por el borrado de cuenta */ }, 'Agente');
             if (modoAgente === 'on' && !ra.derivar && ra.respuesta) return ra.respuesta;
           }
         } catch (eAg) {
