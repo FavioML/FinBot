@@ -480,6 +480,30 @@ async function procesarMensajeLibre(msg, usuario, from, opciones = {}) {
         log.warn({ tag: 'MULTI_INTENT_CONT', err: eSplit.message }, 'No se pudo partir el borrado compuesto');
       }
     }
+    // === Agente de lecturas y configuración (prototipo, bandera NETO_AGENTE) ==============
+    // Apagado por defecto. Toma el turno solo si el router eligió una lectura, una configuración,
+    // ayuda o "no entendí"; el registro y las ediciones no pasan por acá. Ver handlers/agente/.
+    {
+      const agente = require('./agente');
+      const modoAgente = agente.modo();
+      if (modoAgente !== 'off') {
+        try {
+          if (modoAgente === 'on') {
+            const conf = await agente.atenderConfirmacion({ msg, usuario, from, ctx });
+            if (conf) return conf;
+          }
+          if (agente.debeIntentar(intencion)) {
+            const ra = await agente.atender({ msg, usuario, from, ctx, historialConv, registrar: modoAgente === 'on', intencionRouter: intencion });
+            log.info({ tag: 'AGENTE', modo: modoAgente, router: intencion, derivar: !!ra.derivar, tools: ra.traza.filter((t) => t.tool).map((t) => t.tool), uso: ra.uso,
+              guardaRechazo: ra.guardaRechazo || null, respuesta: modoAgente === 'sombra' ? String(ra.respuesta || '').slice(0, 300) : undefined }, 'Agente');
+            if (modoAgente === 'on' && !ra.derivar && ra.respuesta) return ra.respuesta;
+          }
+        } catch (eAg) {
+          // El router sigue siendo la red: un fallo del agente no deja a la persona sin respuesta.
+          log.warn({ tag: 'AGENTE', err: eAg.message }, 'El agente falló: contesta el router');
+        }
+      }
+    }
     const d1 = await dispatchIntent({ intencion, msg: msgPrimera, datos, usuario, from, ctx });
     if (d1.manejado) {
       const r1 = d1.respuesta;

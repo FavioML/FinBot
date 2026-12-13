@@ -16,14 +16,14 @@ function _normCat(s) {
   return (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 }
 
-async function guardarPresupuesto(usuarioId, categoria, monto) {
+async function guardarPresupuesto(usuarioId, categoria, monto, subcategoria = null) {
   // Guard duro: este era el único write de dinero del backend fuera de validarMonto.
   // El intent ya valida y da mensaje amigable; acá es defensa para cualquier otro caller.
   const montoValidado = validarMonto(monto);
   if (montoValidado === null) throw new Error('Monto de presupuesto inválido: ' + monto);
   const { mes, anio } = _mesAnioPeru();
   const { data, error } = await supabase.from('presupuestos').upsert({
-    usuario_id: usuarioId, categoria, monto_limite: montoValidado,
+    usuario_id: usuarioId, categoria, subcategoria: subcategoria || null, monto_limite: montoValidado,
     mes, anio
   }, { onConflict: 'usuario_id,categoria,subcategoria,mes,anio' }).select().single();
   if (error) throw error;

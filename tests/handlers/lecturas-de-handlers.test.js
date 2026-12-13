@@ -185,7 +185,8 @@ describe('antivacuidad: el guard mira algo, y el parser funciona', () => {
       .map((e) => 'handlers/' + e);
     expect(subdirs, 'handlers/ ya no tiene subdirectorios: revisá EXCLUIDOS').toContain('handlers/intents');
     for (const d of subdirs) {
-      expect(EXCLUIDOS[d], 'el subdirectorio ' + d + ' no está barrido ni excluido con motivo').toBeTruthy();
+      const barrido = archivosJs('handlers').some((f) => f.startsWith(d + '/'));
+      expect(EXCLUIDOS[d] || barrido, 'el subdirectorio ' + d + ' no está barrido ni excluido con motivo').toBeTruthy();
     }
   });
 
