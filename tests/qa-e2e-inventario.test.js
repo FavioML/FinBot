@@ -146,7 +146,9 @@ describe('inventario de qa-e2e: cada harness tiene un lugar decidido', () => {
       // los importan los harness de la raíz; no afirman nada por sí solos
       // `copy-sin-numero.mjs` es un guard de copy, pero no afirma nada solo: lo usa
       // qa-bsuid-alta.mjs y sus casos viven en tests/qa-e2e-copy-sin-numero.test.js
-      lib: ['copy-sin-numero.mjs', 'github-compare.mjs', 'qa-guard.mjs', 'railway-watch.mjs', 'usuarios-columnas.mjs', 'veredicto.mjs'],
+      // `inventario-borrado.mjs` es el inventario de FKs del borrado: lo usa
+      // qa-borrado-estructura.mjs y lo prueba tests/services/borrado-inventario-cuerpo.test.js
+      lib: ['copy-sin-numero.mjs', 'github-compare.mjs', 'inventario-borrado.mjs', 'qa-guard.mjs', 'railway-watch.mjs', 'usuarios-columnas.mjs', 'veredicto.mjs'],
       // generadores de PNG que se corren UNA vez y cuyo output se commitea
       fixtures: ['render-yape-pro.mjs', 'render-yape.mjs'],
     };

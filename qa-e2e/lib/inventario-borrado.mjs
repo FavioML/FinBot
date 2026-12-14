@@ -1,0 +1,198 @@
+// La línea base del borrado de cuenta, en UN lugar. La leen dos instrumentos que preguntan cosas
+// distintas sobre la misma lista:
+//
+//   · `qa-e2e/qa-borrado-estructura.mjs` (canary diario): ¿la BASE tiene exactamente estas FK, con
+//     este ON DELETE, y las funciones con este cuerpo? Vigila lo que cambia SIN un commit.
+//   · `tests/services/borrado-inventario-cuerpo.test.js` (CI): ¿el CUERPO vigente de
+//     `borrar_cuenta_total` hace lo que esta lista dice? Cada 'borra' tiene su DELETE (o su SET
+//     NULL) por la columna correcta, y cada 'conserva' está en la allowlist del `residual`.
+//
+// Hasta el 14-dic-2026 la lista vivía dentro del harness y nadie hacía la segunda pregunta: una FK
+// clasificada 'borra' cuyo DELETE nunca se escribió pasaba el canary en verde (la FK existe y está
+// clasificada) y la suite también. Lo delataba recién el `residual` de un borrado REAL, cuando el
+// texto de esa persona ya había sobrevivido a su baja.
+//
+// Sin efectos al importar: este módulo no toca la red ni el disco.
+
+// Cada FK que cuelga de `usuarios`, con su `ON DELETE` y con lo que el borrado HACE con ella.
+// `c` = CASCADE, `n` = SET NULL, `a` = NO ACTION.
+//
+//   'borra'    → tras el borrado esa columna queda en 0 filas para el usuario.
+//   'conserva' → la fila SOBREVIVE apuntando a la lápida, y eso es una DECISIÓN: o es
+//                obligación contable (`pagos`), o es el hash que protege el cupo de Google
+//                (`gmail_cuentas`), o es plata que vive dentro de un contenedor compartido con
+//                otra persona (espacios, metas, gastos) y no es nuestra para borrarla.
+//
+// Las entradas 'conserva' son EXACTAMENTE la allowlist del `residual` en la migración vigente.
+// Si agregás una tabla, clasificala acá Y en el SQL, o el borrado la va a dejar viva en
+// silencio — el `residual` solo mira las que NO están en su allowlist.
+export const INVENTARIO = {
+  'agente_sombra.usuario_id':         ['c', 'borra'],
+  'categorias_usuario.usuario_id':    ['c', 'borra'],
+  'conversaciones.usuario_id':        ['c', 'borra'],
+  'deudas.usuario_id':                ['c', 'borra'],
+  'errores.usuario_id':               ['c', 'borra'],
+  'gasto_participantes.usuario_id':   ['c', 'conserva'],
+  'gastos_compartidos.creador_id':    ['c', 'conserva'],
+  'gmail_cuentas.usuario_id':         ['c', 'conserva'],
+  'gmail_excluidos.usuario_id':       ['c', 'borra'],
+  'logros.usuario_id':                ['c', 'borra'],
+  'meta_aportes.usuario_id':          ['c', 'conserva'],
+  'meta_participantes.usuario_id':    ['c', 'borra'],
+  'metas_ahorro.usuario_id':          ['c', 'conserva'],
+  'neto_scores.user_id':              ['c', 'borra'],
+  'nlp_errors.usuario_id':            ['n', 'borra'],
+  'notificaciones.usuario_id':        ['c', 'borra'],
+  'notification_deliveries.usuario_id': ['c', 'borra'],
+  'pagos.usuario_id':                 ['c', 'conserva'],
+  'presupuestos.usuario_id':          ['c', 'borra'],
+  'recurrentes_overrides.usuario_id': ['c', 'borra'],
+  'referidos.referido_id':            ['n', 'borra'],
+  'referidos.referrer_id':            ['c', 'borra'],
+  'reglas_comercio.usuario_id':       ['c', 'borra'],
+  'shared_spaces.created_by':         ['c', 'conserva'],
+  'space_expenses.paid_by':           ['c', 'conserva'],
+  'space_members.user_id':            ['c', 'borra'],
+  'space_settlements.from_user':      ['c', 'conserva'],
+  'space_settlements.to_user':        ['c', 'conserva'],
+  'spending_alerts.user_id':          ['c', 'borra'],
+  'survey_events.user_id':            ['c', 'borra'],
+  'tickets_soporte.usuario_id':       ['c', 'borra'],
+  'transacciones.usuario_id':         ['c', 'borra'],
+  'transacciones_eliminadas.usuario_id': ['c', 'borra'],
+};
+
+// El cuerpo VIVO de las dos funciones. Cambia con cualquier edición, incluido un comentario, y
+// eso es a propósito: para la función que borra cuentas de forma irreversible, un cambio tiene
+// que costar una línea de reconocimiento explícito acá. Si vos aplicaste la migración, actualizá
+// el hash en el mismo commit. (097, 14-dic-2026: DELETE de `agente_sombra`; antes a2d74e70….)
+export const FUNCIONES_ESPERADAS = {
+  borrar_cuenta_total:      { md5: '9bbb8ceceeed11290f4aa1a00795c3d8', ejecutaServiceRole: true },
+  purgar_auditoria_usuario: { md5: 'b65994ad17ffbd25ce7b6c713f3ff961', ejecutaServiceRole: false },
+};
+
+export const TRIGGERS_ESPERADOS = ['deuda_abonos', 'deudas', 'transacciones'];
+
+/**
+ * El cuerpo (entre dólar-quotes) de la definición VIGENTE de una función en una lista de
+ * migraciones: la del archivo de nombre más alto que la redefine con `CREATE OR REPLACE`.
+ * Pura: recibe `[{ archivo, src }]` ya leídos. Normaliza CRLF a LF, que es como lo guarda Postgres.
+ * @returns {{ archivo: string|null, cuerpo: string|null, error?: string }}
+ */
+export function cuerpoVigente(migraciones, nombre) {
+  // `CREATE OR REPLACE`, no `FUNCTION public.<nombre>(` a secas: esa forma también aparece en el
+  // `REVOKE`/`GRANT` del final del archivo, y un `lastIndexOf` sobre ella caía ahí — donde no hay
+  // ningún dólar-quote después.
+  const marca = 'CREATE OR REPLACE FUNCTION public.' + nombre + '(';
+  const orden = [...migraciones].sort((a, b) => (a.archivo < b.archivo ? -1 : a.archivo > b.archivo ? 1 : 0));
+  for (let i = orden.length - 1; i >= 0; i--) {
+    const src = orden[i].src.replace(/\r\n/g, '\n');
+    const desde = src.lastIndexOf(marca);
+    if (desde === -1) continue;
+    const m = src.slice(desde).match(/\bAS\s+(\$[A-Za-z_]*\$)/);
+    if (!m) return { archivo: orden[i].archivo, cuerpo: null, error: 'no encontré el dólar-quote' };
+    const ini = desde + src.slice(desde).indexOf(m[1]) + m[1].length;
+    const fin = src.indexOf(m[1], ini);
+    if (fin === -1) return { archivo: orden[i].archivo, cuerpo: null, error: 'dólar-quote sin cierre' };
+    return { archivo: orden[i].archivo, cuerpo: src.slice(ini, fin) };
+  }
+  return { archivo: null, cuerpo: null };
+}
+
+// ─── ¿El cuerpo hace lo que el inventario dice? ─────────────────────────────────────────────
+
+// Saca los comentarios SQL, de línea y de bloque. Un DELETE comentado no borra nada.
+function sinComentarios(sql) {
+  return sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, '');
+}
+
+/** Parte por un separador SOLO a profundidad de paréntesis 0 y fuera de comillas simples. */
+function partirTopLevel(s, re) {
+  const partes = [];
+  let prof = 0, enComilla = false, ini = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") enComilla = !enComilla;
+    if (enComilla) continue;
+    if (c === '(') prof++;
+    else if (c === ')') prof--;
+    else if (prof === 0) {
+      const m = s.slice(i).match(re);
+      if (m && m.index === 0) { partes.push(s.slice(ini, i)); i += m[0].length - 1; ini = i + 1; }
+    }
+  }
+  partes.push(s.slice(ini));
+  return partes.map((p) => p.trim());
+}
+
+/**
+ * Las sentencias del cuerpo que corren SIEMPRE en un borrado: fuera de todo IF y LOOP, y antes del
+ * primer RETURN de nivel superior. El `IF v_ya … RETURN … END IF` del principio está dentro de un
+ * IF, así que no corta. Un DELETE metido en `IF false THEN`, en un LOOP o después de un RETURN
+ * agregado no cuenta.
+ *
+ * Límite declarado: solo entiende IF y LOOP (lo único que usa el cuerpo). Un `CASE` de sentencia o
+ * un bloque `BEGIN … EXCEPTION` anidado no se modelan; si aparecen, el chequeo del RETURN final o
+ * los DELETE que dejan de encontrarse lo ponen rojo, nunca verde de más.
+ */
+function sentenciasIncondicionales(cuerpo) {
+  const sql = sinComentarios(cuerpo);
+  const ini = sql.search(/\bBEGIN\b/i);
+  const fin = sql.search(/\bEND\s*;\s*$/i);
+  const bloque = sql.slice(ini === -1 ? 0 : ini + 5, fin === -1 ? sql.length : fin);
+  const out = [];
+  let prof = 0;
+  for (const cruda of partirTopLevel(bloque, /^;/)) {
+    const s = cruda.replace(/\s+/g, ' ').trim();
+    if (!s) continue;
+    const abre = (s.match(/(?<!END )\b(IF|LOOP)\b/gi) || []).length;
+    const cierra = (s.match(/\bEND (IF|LOOP)\b/gi) || []).length;
+    if (prof === 0 && abre === 0 && cierra === 0) {
+      out.push(s);
+      if (/^RETURN\b/i.test(s)) break;
+    }
+    prof += abre - cierra;
+    if (prof < 0) prof = 0;
+  }
+  return out;
+}
+
+/** ¿El WHERE es una disyunción de términos sin AND de nivel superior, y uno es `col = p_usuario_id`? */
+function whereApuntaAlUsuario(where, col) {
+  if (partirTopLevel(where, /^AND\b/i).length > 1) return false;
+  const terminos = partirTopLevel(where, /^OR\b/i);
+  const re = new RegExp('^' + col + '\\s*=\\s*p_usuario_id$', 'i');
+  return terminos.some((t) => re.test(t.replace(/\s+/g, ' ').trim()));
+}
+
+/**
+ * Compara el cuerpo de `borrar_cuenta_total` contra el inventario. Pura.
+ * @returns {string[]} los problemas; vacío = el cuerpo hace lo que la lista dice.
+ */
+export function verificarCuerpoBorrado(cuerpo, inventario = INVENTARIO) {
+  const problemas = [];
+  if (!cuerpo) return ['no hay cuerpo que verificar'];
+  const sents = sentenciasIncondicionales(cuerpo);
+  if (!sents.some((s) => /^RETURN\b/i.test(s))) problemas.push('no encontré el RETURN final a nivel superior: el parser dejó de entender el cuerpo');
+  for (const [ref, [, clase]] of Object.entries(inventario)) {
+    if (clase !== 'borra') continue;
+    const [tabla, col] = ref.split('.');
+    const del = new RegExp('^DELETE FROM public\\.' + tabla + ' WHERE (.+)$', 'i');
+    const setNull = new RegExp('^UPDATE public\\.' + tabla + ' SET ' + col + ' = NULL WHERE (.+)$', 'i');
+    const ok = sents.some((s) => {
+      const m = s.match(del) || s.match(setNull);
+      return m && whereApuntaAlUsuario(m[1], col);
+    });
+    if (!ok) problemas.push(ref + ' está clasificada "borra" y ninguna sentencia incondicional la vacía por ' + col + ' = p_usuario_id');
+  }
+  const sqlLimpio = sinComentarios(cuerpo);
+  const m = sqlLimpio.match(/CONTINUE WHEN \(r\.tabla \|\| '\.' \|\| r\.col\) IN \(([^)]*)\)/i);
+  if (!m) problemas.push('no encontré la allowlist del residual');
+  else {
+    const allow = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+    const conserva = Object.entries(inventario).filter(([, [, k]]) => k === 'conserva').map(([r]) => r);
+    for (const r of conserva) if (!allow.includes(r)) problemas.push(r + ' está clasificada "conserva" y no está en la allowlist del residual');
+    for (const r of allow) if (!conserva.includes(r)) problemas.push(r + ' está en la allowlist del residual y no está clasificada "conserva": el residual no la vería');
+  }
+  return problemas;
+}

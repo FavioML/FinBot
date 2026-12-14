@@ -4,8 +4,9 @@
 // ayuda o "no entendí". Registros, ediciones del último movimiento y deudas siguen exactamente
 // por el camino de hoy, así que el set de registro del 17-oct no puede regresionar por esta vía.
 //
-// Bandera `NETO_AGENTE`: `off` (default) no hace nada; `sombra` corre el agente, lo loguea y deja
-// que conteste el router; `on` contesta el agente.
+// Bandera `NETO_AGENTE`: `off` (default) no hace nada; `sombra` corre el agente en paralelo y guarda
+// su respuesta junto a la del router (handlers/agente/sombra.js). `on` (que conteste el agente) es la
+// etapa 3 y NO está cableado en message-processor: `modo()` y `atenderConfirmacion` quedan para ella.
 //
 // Las tres reglas que lo hacen seguro con plata:
 //  1. El modelo no hace aritmética. Las herramientas suman en código y la guarda de cifras
@@ -138,7 +139,7 @@ async function atender({ msg, usuario, from, ctx = {}, historialConv = [], hoy =
       const g = revisarCifras(texto, { fuentes, msg: msg + ' ' + msgAnterior, hoy });
       traza.push({ final: texto, guarda: g });
       if (g.ok) return { respuesta: texto, uso, traza };
-      log.warn({ tag: 'AGENTE_CIFRA', sobrantes: g.sobrantes }, 'Respuesta con cifras que no salieron de una herramienta: se usa el texto determinista');
+      log.warn({ tag: 'AGENTE_CIFRA', cuantas: (g.sobrantes || []).length /* las cifras van a agente_sombra, nunca al log */ }, 'Respuesta con cifras que no salieron de una herramienta: se usa el texto determinista');
       const respaldo = fuentes.filter((f) => f && f.texto).map((f) => f.texto).join('\n\n');
       return { respuesta: respaldo || 'No pude calcular eso con seguridad. ¿Me lo preguntas de otra forma?', uso, traza, guardaRechazo: g.sobrantes };
     }

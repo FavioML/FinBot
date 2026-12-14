@@ -38,6 +38,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { INVENTARIO, FUNCIONES_ESPERADAS, TRIGGERS_ESPERADOS, cuerpoVigente } from './lib/inventario-borrado.mjs';
 
 // `fetch` pelado contra PostgREST, sin `supabase-js` y sin `qa-guard`.
 //
@@ -64,63 +65,10 @@ async function inventario() {
 
 // ─── La línea base ───────────────────────────────────────────────────────────
 //
-// Cada FK que cuelga de `usuarios`, con su `ON DELETE` y con lo que el borrado HACE con ella.
-// `c` = CASCADE, `n` = SET NULL, `a` = NO ACTION.
-//
-//   'borra'    → tras el borrado esa columna queda en 0 filas para el usuario.
-//   'conserva' → la fila SOBREVIVE apuntando a la lápida, y eso es una DECISIÓN: o es
-//                obligación contable (`pagos`), o es el hash que protege el cupo de Google
-//                (`gmail_cuentas`), o es plata que vive dentro de un contenedor compartido con
-//                otra persona (espacios, metas, gastos) y no es nuestra para borrarla.
-//
-// Las entradas 'conserva' son EXACTAMENTE la allowlist del `residual` en la migración vigente.
-// Si agregás una tabla, clasificala acá Y en el SQL, o el borrado la va a dejar viva en
-// silencio — el `residual` solo mira las que NO están en su allowlist.
-const INVENTARIO = {
-  'categorias_usuario.usuario_id':    ['c', 'borra'],
-  'conversaciones.usuario_id':        ['c', 'borra'],
-  'deudas.usuario_id':                ['c', 'borra'],
-  'errores.usuario_id':               ['c', 'borra'],
-  'gasto_participantes.usuario_id':   ['c', 'conserva'],
-  'gastos_compartidos.creador_id':    ['c', 'conserva'],
-  'gmail_cuentas.usuario_id':         ['c', 'conserva'],
-  'gmail_excluidos.usuario_id':       ['c', 'borra'],
-  'logros.usuario_id':                ['c', 'borra'],
-  'meta_aportes.usuario_id':          ['c', 'conserva'],
-  'meta_participantes.usuario_id':    ['c', 'borra'],
-  'metas_ahorro.usuario_id':          ['c', 'conserva'],
-  'neto_scores.user_id':              ['c', 'borra'],
-  'nlp_errors.usuario_id':            ['n', 'borra'],
-  'notificaciones.usuario_id':        ['c', 'borra'],
-  'notification_deliveries.usuario_id': ['c', 'borra'],
-  'pagos.usuario_id':                 ['c', 'conserva'],
-  'presupuestos.usuario_id':          ['c', 'borra'],
-  'recurrentes_overrides.usuario_id': ['c', 'borra'],
-  'referidos.referido_id':            ['n', 'borra'],
-  'referidos.referrer_id':            ['c', 'borra'],
-  'reglas_comercio.usuario_id':       ['c', 'borra'],
-  'shared_spaces.created_by':         ['c', 'conserva'],
-  'space_expenses.paid_by':           ['c', 'conserva'],
-  'space_members.user_id':            ['c', 'borra'],
-  'space_settlements.from_user':      ['c', 'conserva'],
-  'space_settlements.to_user':        ['c', 'conserva'],
-  'spending_alerts.user_id':          ['c', 'borra'],
-  'survey_events.user_id':            ['c', 'borra'],
-  'tickets_soporte.usuario_id':       ['c', 'borra'],
-  'transacciones.usuario_id':         ['c', 'borra'],
-  'transacciones_eliminadas.usuario_id': ['c', 'borra'],
-};
-
-// El cuerpo VIVO de las dos funciones. Cambia con cualquier edición, incluido un comentario, y
-// eso es a propósito: para la función que borra cuentas de forma irreversible, un cambio tiene
-// que costar una línea de reconocimiento explícito acá. Si vos aplicaste la migración, actualizá
-// el hash en el mismo commit.
-const FUNCIONES_ESPERADAS = {
-  borrar_cuenta_total:      { md5: 'a2d74e70c83fc9724598ae1d34f50ed6', ejecutaServiceRole: true },
-  purgar_auditoria_usuario: { md5: 'b65994ad17ffbd25ce7b6c713f3ff961', ejecutaServiceRole: false },
-};
-
-const TRIGGERS_ESPERADOS = ['deuda_abonos', 'deudas', 'transacciones'];
+// Vive en `qa-e2e/lib/inventario-borrado.mjs` desde el 14-dic-2026: la lee también
+// `tests/services/borrado-inventario-cuerpo.test.js`, que verifica en CI que el CUERPO vigente
+// del borrado hace lo que esta lista dice (cada 'borra' con su DELETE). Si agregás una tabla con
+// FK a `usuarios`, clasificala ahí y en el SQL.
 
 /**
  * El cuerpo de una función tal como lo describe el REPO, con su md5 comparable contra el de la
@@ -135,31 +83,16 @@ const TRIGGERS_ESPERADOS = ['deuda_abonos', 'deudas', 'transacciones'];
  */
 function cuerpoEnMigraciones(nombre) {
   const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
-  let archivos = [];
+  let migraciones = [];
   try {
-    archivos = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+    migraciones = fs.readdirSync(dir).filter((f) => f.endsWith('.sql'))
+      .map((archivo) => ({ archivo, src: fs.readFileSync(path.join(dir, archivo), 'utf-8') }));
   } catch (e) {
     return { archivo: null, md5: null, error: e.message };
   }
-  // `CREATE OR REPLACE`, no `FUNCTION public.<nombre>(` a secas: esa forma también aparece en el
-  // `REVOKE`/`GRANT` del final del archivo, y un `lastIndexOf` sobre ella caía ahí — donde no hay
-  // ningún dólar-quote después. Daba `md5: null`, o sea el mismo FALLA que un drift real, con un
-  // mensaje que mandaba a volcar de nuevo un archivo que ya estaba bien.
-  const marca = 'CREATE OR REPLACE FUNCTION public.' + nombre + '(';
-  for (let i = archivos.length - 1; i >= 0; i--) {
-    const src = fs.readFileSync(path.join(dir, archivos[i]), 'utf-8').replace(/\r\n/g, '\n');
-    const desde = src.lastIndexOf(marca);
-    if (desde === -1) continue;
-    // El dólar-quote que abre DESPUÉS del nombre, sea `$fn$`, `$function$` o `$$`.
-    const m = src.slice(desde).match(/\bAS\s+(\$[A-Za-z_]*\$)/);
-    if (!m) return { archivo: archivos[i], md5: null, error: 'no encontré el dólar-quote' };
-    const ini = desde + src.slice(desde).indexOf(m[1]) + m[1].length;
-    const fin = src.indexOf(m[1], ini);
-    if (fin === -1) return { archivo: archivos[i], md5: null, error: 'dólar-quote sin cierre' };
-    const cuerpo = src.slice(ini, fin);
-    return { archivo: archivos[i], md5: crypto.createHash('md5').update(cuerpo, 'utf8').digest('hex') };
-  }
-  return { archivo: null, md5: null };
+  const v = cuerpoVigente(migraciones, nombre);
+  if (v.cuerpo == null) return { archivo: v.archivo, md5: null, error: v.error };
+  return { archivo: v.archivo, md5: crypto.createHash('md5').update(v.cuerpo, 'utf8').digest('hex') };
 }
 
 const fallos = [];

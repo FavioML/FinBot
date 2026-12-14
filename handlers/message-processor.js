@@ -128,7 +128,22 @@ const FUERA_DE_ALCANCE = 'Eso se me escapa. Lo mío son tus gastos.\n\nPrueba co
 // `opciones.sinBorrados`: el mensaje llegó con el menú de borrar la cuenta abierto y el menú se
 // cerró para procesarlo (`handlers/onboarding.js`, paso -1). Viaja en `ctx` hasta `dispatchIntent`,
 // que en ese turno no despacha ningún intent que borre.
+// Envoltorio: la respuesta que recibe la persona es SIEMPRE la del router (`procesarConRouter`).
+// Si el turno arrancó el agente en sombra (`NETO_AGENTE=sombra`), se cierra acá con esa misma
+// respuesta y SIN await: guardar la fila de sombra no puede demorar ni cambiar lo que se envía.
+// Ver handlers/agente/sombra.js.
 async function procesarMensajeLibre(msg, usuario, from, opciones = {}) {
+  const sombra = { turno: null };
+  let respuesta;
+  try {
+    respuesta = await procesarConRouter(msg, usuario, from, opciones, sombra);
+    return respuesta;
+  } finally {
+    if (sombra.turno) require('./agente/sombra').cerrarSombra(sombra.turno, respuesta);
+  }
+}
+
+async function procesarConRouter(msg, usuario, from, opciones = {}, sombra = {}) {
   try {
     // Las tres lecturas del arranque son independientes entre sí y antes costaban tres
     // round-trips EN SERIE sobre el camino de cada mensaje entrante.
@@ -480,30 +495,11 @@ async function procesarMensajeLibre(msg, usuario, from, opciones = {}) {
         log.warn({ tag: 'MULTI_INTENT_CONT', err: eSplit.message }, 'No se pudo partir el borrado compuesto');
       }
     }
-    // === Agente de lecturas y configuración (prototipo, bandera NETO_AGENTE) ==============
-    // Apagado por defecto. Toma el turno solo si el router eligió una lectura, una configuración,
-    // ayuda o "no entendí"; el registro y las ediciones no pasan por acá. Ver handlers/agente/.
-    {
-      const agente = require('./agente');
-      const modoAgente = agente.modo();
-      if (modoAgente !== 'off') {
-        try {
-          if (modoAgente === 'on') {
-            const conf = await agente.atenderConfirmacion({ msg, usuario, from, ctx });
-            if (conf) return conf;
-          }
-          if (agente.debeIntentar(intencion)) {
-            const ra = await agente.atender({ msg, usuario, from, ctx, historialConv, registrar: modoAgente === 'on', intencionRouter: intencion });
-            log.info({ tag: 'AGENTE', modo: modoAgente, router: intencion, derivar: !!ra.derivar, tools: ra.traza.filter((t) => t.tool).map((t) => t.tool), uso: ra.uso,
-              guardaRechazo: ra.guardaRechazo || null, largo: String(ra.respuesta || '').length /* nunca el texto: lleva cifras de la persona y los logs no pasan por el borrado de cuenta */ }, 'Agente');
-            if (modoAgente === 'on' && !ra.derivar && ra.respuesta) return ra.respuesta;
-          }
-        } catch (eAg) {
-          // El router sigue siendo la red: un fallo del agente no deja a la persona sin respuesta.
-          log.warn({ tag: 'AGENTE', err: eAg.message }, 'El agente falló: contesta el router');
-        }
-      }
-    }
+    // === Agente en SOMBRA (etapa 2, NETO_AGENTE=sombra) =======================================
+    // Arranca el agente en paralelo y NO lo espera: la persona recibe lo que diga el router de
+    // abajo. Solo `sombra` hace algo; `on` (que el agente conteste) es la etapa 3 y este build no
+    // lo tiene cableado a propósito. Ver handlers/agente/sombra.js.
+    sombra.turno = require('./agente/sombra').iniciarSombra({ msg, usuario, from, ctx, historialConv, intencion });
     const d1 = await dispatchIntent({ intencion, msg: msgPrimera, datos, usuario, from, ctx });
     if (d1.manejado) {
       const r1 = d1.respuesta;
