@@ -97,6 +97,32 @@ describe('presupuestos: gasto en USD cuenta por monto_pen, no por monto', () => 
   });
 });
 
+describe('formatearEstadoPresupuesto · un presupuesto por subcategoría es su propia línea (13-dic-2026)', () => {
+  it('Alimentación › Delivery cuenta solo delivery; la raíz sigue sumando toda la categoría', async () => {
+    DB_RESULTS['presupuestos'] = { data: [
+      { categoria: 'Alimentación', subcategoria: 'Delivery', monto_limite: 150 },
+      { categoria: 'Alimentación', subcategoria: null, monto_limite: 900 },
+      { categoria: 'Transporte', subcategoria: null, monto_limite: 400 },
+    ] };
+    DB_RESULTS['transacciones'] = { data: [
+      { id: 1, monto: 200, monto_pen: 200, categoria: 'Alimentación', subcategoria: 'Supermercado' },
+      { id: 2, monto: 40, monto_pen: 40, categoria: 'Alimentacion', subcategoria: 'delivery' },
+      { id: 3, monto: 50, monto_pen: 50, categoria: 'Transporte', subcategoria: 'Taxi' },
+    ] };
+
+    const msg = await budget.formatearEstadoPresupuesto('user-1');
+
+    // La raíz: 200 + 40 (con o sin tilde) de 900.
+    expect(msg).toMatch(/\*Alimentación\*\n.*\nS\/ 240\.00 \/ S\/ 900\.00/);
+    // La subcategoría, con su nombre y solo lo suyo.
+    expect(msg).toMatch(/\*Alimentación › Delivery\*\n.*\nS\/ 40\.00 \/ S\/ 150\.00 \(resta S\/ 110\.00\)/);
+    expect(msg).not.toMatch(/S\/ 240\.00 \/ S\/ 150\.00/);
+    expect(msg).toMatch(/\*Transporte\*\n.*\nS\/ 50\.00 \/ S\/ 400\.00/);
+    // La subcategoría va debajo de su raíz.
+    expect(msg.indexOf('*Alimentación*')).toBeLessThan(msg.indexOf('*Alimentación › Delivery*'));
+  });
+});
+
 describe('guardarPresupuesto — guard de monto (era el único write de dinero sin validarMonto)', () => {
   it('rechaza montos inválidos sin escribir a la DB', async () => {
     let upsertLlamado = false;

@@ -722,6 +722,56 @@ describe('eliminar_presupuesto · la categoría dicha, no la que la contiene', (
   });
 });
 
+describe('eliminar_presupuesto · un presupuesto por subcategoría se nombra por su subcategoría (13-dic-2026)', () => {
+  const sub = (id, categoria, subcategoria) => ({ ...pres(id, categoria), subcategoria });
+
+  it('"elimina mi presupuesto de delivery" borra Alimentación › Delivery y deja la raíz', async () => {
+    montar({ presupuestos: [sub('p-a', 'Alimentación', null), sub('p-d', 'Alimentación', 'Delivery'), sub('p-t', 'Transporte', null)] });
+    const resp = await decir('eliminar_presupuesto', 'elimina mi presupuesto de delivery', { categoria: 'delivery' });
+    expect(pg.fila('presupuestos', 'p-d')).toBeUndefined();
+    expect(pg.fila('presupuestos', 'p-a')).toBeDefined();
+    expect(resp).toMatch(/Alimentación › Delivery/);
+  });
+
+  it('"elimina el presupuesto de alimentación" borra la raíz, no la subcategoría', async () => {
+    montar({ presupuestos: [sub('p-d', 'Alimentación', 'Delivery'), sub('p-a', 'Alimentación', null)] });
+    await decir('eliminar_presupuesto', 'elimina el presupuesto de alimentación', { categoria: 'alimentación' });
+    expect(pg.fila('presupuestos', 'p-a')).toBeUndefined();
+    expect(pg.fila('presupuestos', 'p-d')).toBeDefined();
+  });
+
+  it('"alimentación delivery" también llega a la subcategoría', async () => {
+    montar({ presupuestos: [sub('p-a', 'Alimentación', null), sub('p-d', 'Alimentación', 'Delivery')] });
+    await decir('eliminar_presupuesto', 'elimina el presupuesto de alimentación delivery', { categoria: 'alimentación delivery' });
+    expect(pg.fila('presupuestos', 'p-d')).toBeUndefined();
+    expect(pg.fila('presupuestos', 'p-a')).toBeDefined();
+  });
+
+  it('sin raíz, "alimentación" con dos subcategorías pregunta cuál (no dice que no hay)', async () => {
+    montar({ presupuestos: [sub('p-d', 'Alimentación', 'Delivery'), sub('p-m', 'Alimentación', 'Mercado')] });
+    const resp = await decir('eliminar_presupuesto', 'elimina el presupuesto de alimentación', { categoria: 'alimentación' });
+    expect(pg.escrituras()).toEqual([]);
+    expect(resp).not.toMatch(/No tienes/);
+    expect(resp).toMatch(/Delivery/);
+    expect(resp).toMatch(/Mercado/);
+  });
+
+  it('"Alimentación" y "Alimentacion" son la misma categoría: borra, no pregunta', async () => {
+    montar({ presupuestos: [sub('p-a1', 'Alimentación', null), sub('p-a2', 'Alimentacion', null)] });
+    const resp = await decir('eliminar_presupuesto', 'elimina el presupuesto de alimentación', { categoria: 'alimentación' });
+    expect(resp).not.toMatch(/Cuál elimino/);
+    expect(pg.escrituras('presupuestos').length).toBe(1);
+  });
+
+  it('la misma subcategoría bajo dos raíces pregunta y no borra', async () => {
+    montar({ presupuestos: [sub('p-ad', 'Alimentación', 'Delivery'), sub('p-cd', 'Compras', 'Delivery')] });
+    const resp = await decir('eliminar_presupuesto', 'elimina el presupuesto de delivery', { categoria: 'delivery' });
+    expect(pg.escrituras()).toEqual([]);
+    expect(resp).toMatch(/Alimentación › Delivery/);
+    expect(resp).toMatch(/Compras › Delivery/);
+  });
+});
+
 // ─── Segunda ronda: lo que encontró la revisión adversarial de 469e728 ──────────────────────────
 
 describe('revisión de 469e728 · la palabra corta y la "s" también distinguen', () => {

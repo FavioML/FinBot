@@ -134,7 +134,7 @@ async function formatearEstadoPresupuesto(usuarioId) {
   const MESES_LARGO = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
   const mesNombre = MESES_LARGO[parseInt(primero.split('-')[1], 10) - 1];
   // Una sola query del mes; filtrado por categoría se hace en JS con normalización tilde-insensible
-  const { data: allTxs, error } = await todasLasFilas((ini, fin, primera) => supabase.from('transacciones').select('id,monto,monto_pen,categoria', primera ? { count: 'exact' } : undefined)
+  const { data: allTxs, error } = await todasLasFilas((ini, fin, primera) => supabase.from('transacciones').select('id,monto,monto_pen,categoria,subcategoria', primera ? { count: 'exact' } : undefined)
     .eq('usuario_id', usuarioId).eq('tipo', 'gasto').gte('fecha', primero)
     .order('id').range(ini, fin), (t) => t.id);
   // Esta si lanza, y la diferencia con `verificarAlertaPresupuesto` es lo que se imprime: con
@@ -144,14 +144,28 @@ async function formatearEstadoPresupuesto(usuarioId) {
   // ya lanza por lo mismo desde el item 7, asi que los dos call-sites ya toleran el throw.
   if (error) throw error;
   let msg = '*Tu presupuesto de ' + mesNombre + '*\n---------------\n\n';
-  for (const p of presupuestos) {
+  // Un presupuesto por SUBCATEGORÍA (la webapp los crea: "Delivery" dentro de Alimentación) es su
+  // propia línea y cuenta solo lo de esa subcategoría. Hasta el 13-dic-2026 salía con el nombre de
+  // la raíz y lo gastado de la categoría entera: "Alimentación S/ 273 / S/ 150" dos veces, la
+  // segunda pasada de límite por plata que no era delivery. El de la raíz sigue sumando todo.
+  // Cada subcategoría va debajo de su raíz, para que se lean juntas.
+  const ordenados = [...presupuestos].sort((a, b) => {
+    const ca = _normCat(a.categoria), cb = _normCat(b.categoria);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    if (!a.subcategoria !== !b.subcategoria) return a.subcategoria ? 1 : -1;
+    const sa = _normCat(a.subcategoria), sb = _normCat(b.subcategoria);
+    return sa === sb ? 0 : (sa < sb ? -1 : 1);
+  });
+  for (const p of ordenados) {
     const catNorm = _normCat(p.categoria);
+    const subNorm = p.subcategoria ? _normCat(p.subcategoria) : null;
     const gastado = (allTxs || [])
-      .filter(t => _normCat(t.categoria) === catNorm)
+      .filter(t => _normCat(t.categoria) === catNorm && (!subNorm || _normCat(t.subcategoria) === subNorm))
       .reduce((s, t) => s + parseFloat(t.monto_pen ?? t.monto), 0);
     const limite = parseFloat(p.monto_limite);
     const pct = (gastado / limite) * 100;
-    msg += '*' + p.categoria + '*\n' + barraProgreso(pct) + '\nS/ ' + gastado.toFixed(2) + ' / S/ ' + limite.toFixed(2) + ' (resta S/ ' + Math.max(limite - gastado, 0).toFixed(2) + ')\n\n';
+    const nombre = p.categoria + (p.subcategoria ? ' › ' + p.subcategoria : '');
+    msg += '*' + nombre + '*\n' + barraProgreso(pct) + '\nS/ ' + gastado.toFixed(2) + ' / S/ ' + limite.toFixed(2) + ' (resta S/ ' + Math.max(limite - gastado, 0).toFixed(2) + ')\n\n';
   }
   return msg;
 }
