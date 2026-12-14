@@ -55,6 +55,41 @@ REVOKE ALL ON public.agente_sombra FROM anon, authenticated;
 COMMENT ON TABLE public.agente_sombra IS
   'Etapa 2 del agente (NETO_AGENTE=sombra): respuesta del router y del agente por turno. Lleva cifras de la persona: la vacía borrar_cuenta_total. Ver migrations/097 y handlers/agente/sombra.js.';
 
+-- Una sombra puede seguir en vuelo (hasta 45 s) cuando la persona borra su cuenta. La lápida
+-- de `usuarios` sobrevive, así que la FK no frena ese insert y la fila quedaría con el mensaje
+-- y las cifras de alguien que ya pidió la baja. Se descarta en la base, en el mismo statement:
+-- la lápida se escribe dentro de la transacción de borrar_cuenta_total, así que después de su
+-- commit cualquier insert ve cuenta_borrada_at puesto. La carrera de los dos a la vez la cierra el
+-- FOR KEY SHARE, que choca con el FOR UPDATE con que borrar_cuenta_total toma la fila primero: si
+-- el borrado llegó antes, este SELECT espera su commit y relee la fila ya con la marca; si el
+-- insert llegó antes, el borrado espera y su DELETE de agente_sombra (snapshot nuevo por
+-- sentencia) ya ve la fila. RETURN NULL descarta la fila sin error: es la respuesta correcta.
+CREATE OR REPLACE FUNCTION public.agente_sombra_descarta_borradas()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_borrada timestamptz;
+BEGIN
+  -- El bloqueo va sobre la fila SIN filtrar por la marca: con `AND cuenta_borrada_at IS NOT NULL`
+  -- dentro del SELECT, una fila todavía sin marcar no se bloquea, no se espera al borrado en curso
+  -- y la carrera queda abierta.
+  SELECT cuenta_borrada_at INTO v_borrada
+    FROM public.usuarios WHERE id = NEW.usuario_id FOR KEY SHARE;
+  IF v_borrada IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.agente_sombra_descarta_borradas() FROM public, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_agente_sombra_descarta_borradas ON public.agente_sombra;
+CREATE TRIGGER trg_agente_sombra_descarta_borradas
+  BEFORE INSERT ON public.agente_sombra
+  FOR EACH ROW EXECUTE FUNCTION public.agente_sombra_descarta_borradas();
+
 CREATE OR REPLACE FUNCTION public.borrar_cuenta_total(p_usuario_id uuid, p_borrar_email_gmail boolean DEFAULT true)
 RETURNS jsonb
 LANGUAGE plpgsql

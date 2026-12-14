@@ -122,10 +122,15 @@ describe('el SQL del borrado respeta las decisiones lockeadas', () => {
   // en verde y sin avisar.
   const archivos = fs.readdirSync(dir)
     .filter((f) => f.endsWith('.sql'))
-    .filter((f) => fs.readFileSync(path.join(dir, f), 'utf-8').includes('FUNCTION public.borrar_cuenta_total'))
+    // Cualquier forma de la cabecera (mayúsculas o no, con o sin `public.`, `OR REPLACE` o comillas):
+    // con `includes('FUNCTION public.borrar_cuenta_total')` un 098 en minúsculas quedaba invisible
+    // (revisión adversarial del 14-dic-2026). El REVOKE/GRANT no matchea: no lleva `create`.
+    .filter((f) => /\bcreate\s+(?:or\s+replace\s+)?function\s+(?:"?public"?\s*\.\s*)?"?borrar_cuenta_total"?\s*\(/i.test(fs.readFileSync(path.join(dir, f), 'utf-8')))
     .sort();
   const vigente = archivos[archivos.length - 1];
-  const SQL = vigente ? fs.readFileSync(path.join(dir, vigente), 'utf-8') : '';
+  // CRLF a LF: con `core.autocrlf` el checkout de Windows trae CRLF, y los `indexOf('…\n')` de
+  // abajo daban -1 en local mientras CI (Linux) pasaba.
+  const SQL = vigente ? fs.readFileSync(path.join(dir, vigente), 'utf-8').replace(/\r\n/g, '\n') : '';
 
   // TODOS los `UPDATE public.usuarios SET` del archivo, no solo el ultimo. Con `lastIndexOf`
   // el guard era ASIMETRICO: un `plan = 'free'` metido en un UPDATE ANTES del bloque de la

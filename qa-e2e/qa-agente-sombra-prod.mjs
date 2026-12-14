@@ -234,10 +234,13 @@ try {
   if (comparar) {
     console.log('\nComparación contra ' + comparar);
     const prev = JSON.parse(fs.readFileSync(comparar, 'utf8'));
+    // El link de activación lleva un token firmado POR USUARIO, y cada corrida siembra uno nuevo:
+    // es lo único que cambia entre dos corridas en `off` (medido el 14-dic). Se enmascara solo eso.
+    const norm = (r) => (r == null ? r : r.replace(/([?&]t=)[^\s&]+/g, '$1<token>'));
     for (const t of salida.turnos) {
       const p = prev.turnos.find((x) => x.texto === t.texto);
-      check(!!p && p.respuesta === t.respuesta, `misma respuesta en ${prev.modo} y ${MODO}: ${t.texto}`,
-        p && p.respuesta !== t.respuesta ? `${prev.modo}=${JSON.stringify(p.respuesta).slice(0, 100)} · ${MODO}=${JSON.stringify(t.respuesta).slice(0, 100)}` : '');
+      check(!!p && norm(p.respuesta) === norm(t.respuesta), `misma respuesta en ${prev.modo} y ${MODO}: ${t.texto}`,
+        p && norm(p.respuesta) !== norm(t.respuesta) ? `${prev.modo}=${JSON.stringify(p.respuesta).slice(0, 100)} · ${MODO}=${JSON.stringify(t.respuesta).slice(0, 100)}` : '');
     }
     check(JSON.stringify(prev.estado) === JSON.stringify(salida.estado), `misma plata en la base en ${prev.modo} y ${MODO}`,
       JSON.stringify(prev.estado) === JSON.stringify(salida.estado) ? '' : JSON.stringify({ antes: prev.estado, ahora: salida.estado }).slice(0, 300));

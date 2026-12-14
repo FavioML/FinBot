@@ -46,6 +46,30 @@ describe('el cuerpo vigente del borrado hace lo que dice el inventario', () => {
   });
 });
 
+describe('qué migración es la vigente', () => {
+  // Un 098 que redefine la función SIN el DELETE tiene que ser el que se verifica, escriba la
+  // cabecera como la escriba. Con la cadena exacta `CREATE OR REPLACE FUNCTION public.x(` un
+  // `create or replace function` en minúsculas (16 migraciones del repo lo escriben así) quedaba
+  // invisible y el guard seguía mirando la 097, en verde.
+  const sinDelete = (vigente.cuerpo || '').replace(LINEA, '');
+  const cabeceras = [
+    'create or replace function public.borrar_cuenta_total(',
+    'CREATE OR REPLACE FUNCTION borrar_cuenta_total(',
+    'CREATE OR REPLACE FUNCTION public.borrar_cuenta_total (',
+    'CREATE OR REPLACE FUNCTION "public"."borrar_cuenta_total"(',
+    'CREATE OR REPLACE\nFUNCTION public.borrar_cuenta_total(',
+    'CREATE FUNCTION public.borrar_cuenta_total(',
+  ];
+  for (const cab of cabeceras) {
+    it(JSON.stringify(cab), () => {
+      const m098 = { archivo: '098_ajuste.sql', src: 'DROP FUNCTION IF EXISTS public.borrar_cuenta_total(uuid, boolean);\n' + cab + 'p_usuario_id uuid, p_borrar_email_gmail boolean DEFAULT true)\nRETURNS jsonb LANGUAGE plpgsql AS $fn$' + sinDelete + '$fn$;\nGRANT EXECUTE ON FUNCTION public.borrar_cuenta_total(uuid, boolean) TO service_role;\n' };
+      const v = cuerpoVigente([...migraciones, m098], 'borrar_cuenta_total');
+      expect(v.archivo).toBe('098_ajuste.sql');
+      expect(verificarCuerpoBorrado(v.cuerpo).some((p) => p.startsWith('agente_sombra.usuario_id'))).toBe(true);
+    });
+  }
+});
+
 describe('fixtures maliciosas: cada una reintroduce el defecto y TIENE que dar rojo', () => {
   const base = vigente.cuerpo || '';
   const rojo = (cuerpo) => verificarCuerpoBorrado(cuerpo).some((p) => p.startsWith('agente_sombra.usuario_id'));
@@ -62,6 +86,14 @@ describe('fixtures maliciosas: cada una reintroduce el defecto y TIENE que dar r
     'después de un RETURN agregado': base.replace(LINEA, '').replace('  v_purgadas := public.purgar_auditoria_usuario', "  RETURN '{}'::jsonb;\n" + LINEA + '  v_purgadas := public.purgar_auditoria_usuario'),
     'otra tabla con el mismo prefijo': base.replace(LINEA, '  DELETE FROM public.agente_sombra_vieja WHERE usuario_id = p_usuario_id;\n'),
     'dentro del LOOP del residual': base.replace(LINEA, '').replace('    EXECUTE format(', '    ' + LINEA.trim() + '\n    EXECUTE format('),
+    // Las de abajo las encontró una revisión adversarial el 14-dic-2026 con el guard en VERDE.
+    'en una rama de un CASE de sentencia': base.replace(LINEA, '  CASE WHEN p_borrar_email_gmail THEN\n    NULL;\n' + LINEA + '  ELSE NULL;\n  END CASE;\n'),
+    'en un BEGIN … EXCEPTION que se traga el error': base.replace(LINEA, "  BEGIN\n    SET LOCAL lock_timeout = '2s';\n" + LINEA + "  EXCEPTION WHEN lock_not_available THEN\n    RAISE WARNING 'agente_sombra bloqueada, sigo';\n  END;\n"),
+    'en un BEGIN … EXCEPTION WHEN others THEN NULL': base.replace(LINEA, "  BEGIN\n" + LINEA + "    RAISE EXCEPTION 'deshago';\n  EXCEPTION WHEN others THEN NULL;\n  END;\n"),
+    'dentro de un IF cuyo texto dice END IF': base.replace(LINEA, "  IF false THEN\n    RAISE NOTICE 'paso END IF';\n" + LINEA + '  END IF;\n'),
+    'dentro de un dollar-quote': base.replace(LINEA, '  PERFORM $q$ nota;\n' + LINEA + '  $q$;\n'),
+    'dentro de un E-string con escape': base.replace(LINEA, "  RAISE NOTICE E'it\\'s; DELETE FROM public.agente_sombra WHERE usuario_id = p_usuario_id; it\\'s';\n"),
+    're-insertada después del DELETE': base.replace('  v_purgadas := public.purgar_auditoria_usuario', "  INSERT INTO public.agente_sombra (usuario_id, desenlace) VALUES (p_usuario_id, 'baja');\n  v_purgadas := public.purgar_auditoria_usuario"),
   };
   for (const [nombre, cuerpo] of Object.entries(casos)) {
     it(nombre, () => {
@@ -74,6 +106,15 @@ describe('fixtures maliciosas: cada una reintroduce el defecto y TIENE que dar r
     const cuerpo = base.replace("'pagos.usuario_id',", "'pagos.usuario_id',\n      'agente_sombra.usuario_id',");
     expect(cuerpo).not.toBe(base);
     expect(verificarCuerpoBorrado(cuerpo).some((p) => p.includes('agente_sombra.usuario_id') && p.includes('allowlist'))).toBe(true);
+  });
+
+  it('un OR que amplía el borrado a OTRAS personas es rojo (el residual no lo ve: mira lo que sobrevive)', () => {
+    const conv = '  DELETE FROM public.conversaciones          WHERE usuario_id = p_usuario_id;\n';
+    expect(base).toContain(conv);
+    for (const extra of ['OR true', 'OR usuario_id IS NOT NULL', 'OR (true OR whatsapp = v_whatsapp)']) {
+      const cuerpo = base.replace(conv, '  DELETE FROM public.conversaciones WHERE usuario_id = p_usuario_id ' + extra + ';\n');
+      expect(verificarCuerpoBorrado(cuerpo).some((p) => p.startsWith('conversaciones.usuario_id')), extra).toBe(true);
+    }
   });
 
   it('una "conserva" que sale de la allowlist es rojo', () => {

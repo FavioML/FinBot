@@ -135,11 +135,13 @@ const FUERA_DE_ALCANCE = 'Eso se me escapa. Lo mío son tus gastos.\n\nPrueba co
 async function procesarMensajeLibre(msg, usuario, from, opciones = {}) {
   const sombra = { turno: null };
   let respuesta;
+  let lanzo = true;
   try {
     respuesta = await procesarConRouter(msg, usuario, from, opciones, sombra);
+    lanzo = false;
     return respuesta;
   } finally {
-    if (sombra.turno) require('./agente/sombra').cerrarSombra(sombra.turno, respuesta);
+    if (sombra.turno) require('./agente/sombra').cerrarSombra(sombra.turno, respuesta, { routerLanzo: lanzo });
   }
 }
 

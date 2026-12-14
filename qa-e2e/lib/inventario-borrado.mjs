@@ -74,22 +74,33 @@ export const FUNCIONES_ESPERADAS = {
 export const TRIGGERS_ESPERADOS = ['deuda_abonos', 'deudas', 'transacciones'];
 
 /**
+ * La cabecera de una definición de `nombre`, en cualquiera de las formas que Postgres acepta y que
+ * este repo usa: mayúsculas o minúsculas (16 migraciones escriben `create or replace function` en
+ * minúsculas), con o sin `OR REPLACE` (un `DROP` + `CREATE` también redefine), con o sin `public.`,
+ * con comillas dobles y con saltos de línea en el medio. La primera versión buscaba la cadena exacta
+ * `CREATE OR REPLACE FUNCTION public.<nombre>(` y un `098` en minúsculas sin el DELETE quedaba
+ * invisible: el guard seguía mirando la 097 y daba verde (revisión adversarial del 14-dic-2026).
+ */
+export function cabeceraDe(nombre) {
+  return new RegExp('\\bcreate\\s+(?:or\\s+replace\\s+)?function\\s+(?:"?public"?\\s*\\.\\s*)?"?' + nombre + '"?\\s*\\(', 'gi');
+}
+
+/**
  * El cuerpo (entre dólar-quotes) de la definición VIGENTE de una función en una lista de
- * migraciones: la del archivo de nombre más alto que la redefine con `CREATE OR REPLACE`.
- * Pura: recibe `[{ archivo, src }]` ya leídos. Normaliza CRLF a LF, que es como lo guarda Postgres.
+ * migraciones: la ÚLTIMA definición del archivo de nombre más alto que la define. Pura: recibe
+ * `[{ archivo, src }]` ya leídos. Normaliza CRLF a LF, que es como lo guarda Postgres.
  * @returns {{ archivo: string|null, cuerpo: string|null, error?: string }}
  */
 export function cuerpoVigente(migraciones, nombre) {
-  // `CREATE OR REPLACE`, no `FUNCTION public.<nombre>(` a secas: esa forma también aparece en el
-  // `REVOKE`/`GRANT` del final del archivo, y un `lastIndexOf` sobre ella caía ahí — donde no hay
-  // ningún dólar-quote después.
-  const marca = 'CREATE OR REPLACE FUNCTION public.' + nombre + '(';
   const orden = [...migraciones].sort((a, b) => (a.archivo < b.archivo ? -1 : a.archivo > b.archivo ? 1 : 0));
   for (let i = orden.length - 1; i >= 0; i--) {
     const src = orden[i].src.replace(/\r\n/g, '\n');
-    const desde = src.lastIndexOf(marca);
-    if (desde === -1) continue;
-    const m = src.slice(desde).match(/\bAS\s+(\$[A-Za-z_]*\$)/);
+    // La cabecera, no `FUNCTION public.<nombre>(` a secas: esa forma también aparece en el
+    // `REVOKE`/`GRANT` del final del archivo, donde no hay ningún dólar-quote después.
+    const todas = [...src.matchAll(cabeceraDe(nombre))];
+    if (!todas.length) continue;
+    const desde = todas[todas.length - 1].index;
+    const m = src.slice(desde).match(/\bAS\s+(\$[A-Za-z_]*\$)/i);
     if (!m) return { archivo: orden[i].archivo, cuerpo: null, error: 'no encontré el dólar-quote' };
     const ini = desde + src.slice(desde).indexOf(m[1]) + m[1].length;
     const fin = src.indexOf(m[1], ini);
@@ -101,12 +112,46 @@ export function cuerpoVigente(migraciones, nombre) {
 
 // ─── ¿El cuerpo hace lo que el inventario dice? ─────────────────────────────────────────────
 
-// Saca los comentarios SQL, de línea y de bloque. Un DELETE comentado no borra nada.
-function sinComentarios(sql) {
-  return sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, '');
+/**
+ * Un pase de lexer sobre el SQL: saca los comentarios y, con `vaciarTextos`, deja vacío el
+ * contenido de todo literal de texto ('…' con '' doblada, E'…' con escape \', y $tag$…$tag$).
+ * Hace falta entender los literales porque todo lo de abajo cuenta palabras: un `'paso END IF'`
+ * cerraba un IF que seguía abierto, y un `PERFORM $q$ … DELETE … $q$` contaba como DELETE algo
+ * que es texto. Y un `--` dentro de una comilla no es un comentario.
+ */
+function lexear(sql, vaciarTextos) {
+  let out = '';
+  let i = 0;
+  while (i < sql.length) {
+    const c = sql[i], d = sql[i + 1];
+    if (c === '-' && d === '-') { while (i < sql.length && sql[i] !== '\n') i++; continue; }
+    if (c === '/' && d === '*') { const f = sql.indexOf('*/', i + 2); i = f === -1 ? sql.length : f + 2; out += ' '; continue; }
+    if (c === '$') {
+      const m = sql.slice(i).match(/^\$[A-Za-z_]*\$/);
+      if (m) {
+        const f = sql.indexOf(m[0], i + m[0].length);
+        const hasta = f === -1 ? sql.length : f + m[0].length;
+        out += vaciarTextos ? "''" : sql.slice(i, hasta);
+        i = hasta; continue;
+      }
+    }
+    if (c === "'") {
+      const escapes = /[eE]/.test(sql[i - 1] || '') && !/[A-Za-z0-9_]/.test(sql[i - 2] || '');
+      let j = i + 1;
+      while (j < sql.length) {
+        if (escapes && sql[j] === '\\') { j += 2; continue; }
+        if (sql[j] === "'") { if (sql[j + 1] === "'") { j += 2; continue; } break; }
+        j++;
+      }
+      out += vaciarTextos ? "''" : sql.slice(i, j + 1);
+      i = j + 1; continue;
+    }
+    out += c; i++;
+  }
+  return out;
 }
 
-/** Parte por un separador SOLO a profundidad de paréntesis 0 y fuera de comillas simples. */
+/** Parte por un separador SOLO a profundidad de paréntesis 0. Espera texto ya pasado por `lexear(…, true)`. */
 function partirTopLevel(s, re) {
   const partes = [];
   let prof = 0, enComilla = false, ini = 0;
@@ -118,7 +163,7 @@ function partirTopLevel(s, re) {
     else if (c === ')') prof--;
     else if (prof === 0) {
       const m = s.slice(i).match(re);
-      if (m && m.index === 0) { partes.push(s.slice(ini, i)); i += m[0].length - 1; ini = i + 1; }
+      if (m && m.index === 0 && !(/^\w/.test(m[0]) && /\w/.test(s[i - 1] || ''))) { partes.push(s.slice(ini, i)); i += m[0].length - 1; ini = i + 1; }
     }
   }
   partes.push(s.slice(ini));
@@ -126,28 +171,34 @@ function partirTopLevel(s, re) {
 }
 
 /**
- * Las sentencias del cuerpo que corren SIEMPRE en un borrado: fuera de todo IF y LOOP, y antes del
- * primer RETURN de nivel superior. El `IF v_ya … RETURN … END IF` del principio está dentro de un
- * IF, así que no corta. Un DELETE metido en `IF false THEN`, en un LOOP o después de un RETURN
- * agregado no cuenta.
+ * Las sentencias del cuerpo que corren SIEMPRE en un borrado: fuera de todo bloque condicional o
+ * que pueda tragarse un error, y antes del primer RETURN de nivel superior. Abren profundidad IF,
+ * LOOP, CASE de sentencia y todo BEGIN anidado (un `BEGIN … EXCEPTION WHEN … END` se traga el
+ * fallo del DELETE y la función devuelve éxito). El `IF v_ya … RETURN … END IF` del principio está
+ * dentro de un IF, así que no corta.
  *
- * Límite declarado: solo entiende IF y LOOP (lo único que usa el cuerpo). Un `CASE` de sentencia o
- * un bloque `BEGIN … EXCEPTION` anidado no se modelan; si aparecen, el chequeo del RETURN final o
- * los DELETE que dejan de encontrarse lo ponen rojo, nunca verde de más.
+ * Falla cerrado: un `CASE` de EXPRESIÓN (`SELECT CASE … END`) abre y no cierra con `END CASE`, así
+ * que deja todo lo que sigue fuera de lo incondicional y el chequeo del RETURN final se pone rojo.
+ *
+ * Límite declarado: no evalúa condiciones. `IF v_ya IS NOT NULL OR true THEN RETURN …` hace que la
+ * función no borre nada y este análisis no lo ve. Lo cubren el md5 del cuerpo vivo contra el del
+ * repo (canary) y la revisión de toda migración que toque esta función.
  */
 function sentenciasIncondicionales(cuerpo) {
-  const sql = sinComentarios(cuerpo);
+  const sql = lexear(cuerpo, true);
   const ini = sql.search(/\bBEGIN\b/i);
   const fin = sql.search(/\bEND\s*;\s*$/i);
   const bloque = sql.slice(ini === -1 ? 0 : ini + 5, fin === -1 ? sql.length : fin);
   const out = [];
   let prof = 0;
   for (const cruda of partirTopLevel(bloque, /^;/)) {
-    const s = cruda.replace(/\s+/g, ' ').trim();
+    let s = cruda.replace(/\s+/g, ' ').trim();
     if (!s) continue;
-    const abre = (s.match(/(?<!END )\b(IF|LOOP)\b/gi) || []).length;
-    const cierra = (s.match(/\bEND (IF|LOOP)\b/gi) || []).length;
-    if (prof === 0 && abre === 0 && cierra === 0) {
+    // Un BEGIN anidado no termina en `;`: se pega a la sentencia que lo sigue. Lo mismo un
+    // `EXCEPTION WHEN x THEN` con su primera sentencia. Se cuentan y se separan.
+    let abre = (s.match(/(?<!END )\b(IF|LOOP|CASE)\b/gi) || []).length + (s.match(/\bBEGIN\b/gi) || []).length;
+    let cierra = (s.match(/\bEND (IF|LOOP|CASE)\b/gi) || []).length + (/^END(?: [A-Za-z_]\w*)?$/i.test(s) ? 1 : 0);
+    if (prof === 0 && abre === 0 && cierra === 0 && !/\bEXCEPTION\b/i.test(s.replace(/^RAISE EXCEPTION\b.*/i, ''))) {
       out.push(s);
       if (/^RETURN\b/i.test(s)) break;
     }
@@ -157,12 +208,35 @@ function sentenciasIncondicionales(cuerpo) {
   return out;
 }
 
-/** ¿El WHERE es una disyunción de términos sin AND de nivel superior, y uno es `col = p_usuario_id`? */
+const COL_IGUAL_VAR = /^(?:\w+\.)?\w+\s*=\s*(?:p_usuario_id|v_\w+)$/i;
+const sinParens = (t) => { let x = t.trim(); while (/^\(.*\)$/s.test(x) && partirTopLevel(x.slice(1, -1), /^\)/).length === 1) x = x.slice(1, -1).trim(); return x; };
+
+/**
+ * ¿Este término del WHERE ACOTA las filas a algo de esta persona? Un OR es acotado si TODAS sus
+ * ramas lo son; un AND, si alguna de sus partes es `columna = p_usuario_id` o `= v_<variable>`
+ * (lo que la función leyó de la fila de esta persona). `OR true` y `OR usuario_id IS NOT NULL`
+ * no lo son: amplían el borrado a otras personas, y el residual no lo ve porque solo mira lo que
+ * SOBREVIVE.
+ */
+function terminoAcotado(t) {
+  const x = sinParens(t);
+  const ors = partirTopLevel(x, /^OR\b/i);
+  if (ors.length > 1) return ors.every(terminoAcotado);
+  const ands = partirTopLevel(x, /^AND\b/i);
+  if (ands.length > 1) return ands.some(terminoAcotado);
+  return COL_IGUAL_VAR.test(x.replace(/\s+/g, ' '));
+}
+
+/**
+ * ¿El WHERE CUBRE todas las filas de la persona y SOLO de ella? Cubre: sin AND de nivel superior
+ * (un `AND false` deja todo vivo) y con un término `col = p_usuario_id`. Solo de ella: todos los
+ * términos acotados.
+ */
 function whereApuntaAlUsuario(where, col) {
   if (partirTopLevel(where, /^AND\b/i).length > 1) return false;
   const terminos = partirTopLevel(where, /^OR\b/i);
   const re = new RegExp('^' + col + '\\s*=\\s*p_usuario_id$', 'i');
-  return terminos.some((t) => re.test(t.replace(/\s+/g, ' ').trim()));
+  return terminos.some((t) => re.test(t.replace(/\s+/g, ' ').trim())) && terminos.every(terminoAcotado);
 }
 
 /**
@@ -185,7 +259,15 @@ export function verificarCuerpoBorrado(cuerpo, inventario = INVENTARIO) {
     });
     if (!ok) problemas.push(ref + ' está clasificada "borra" y ninguna sentencia incondicional la vacía por ' + col + ' = p_usuario_id');
   }
-  const sqlLimpio = sinComentarios(cuerpo);
+  const sinTextos = lexear(cuerpo, true);
+  for (const [ref, [, clase]] of Object.entries(inventario)) {
+    if (clase !== 'borra') continue;
+    const tabla = ref.split('.')[0];
+    if (new RegExp('\\bINSERT\\s+INTO\\s+(?:public\\.)?' + tabla + '\\b', 'i').test(sinTextos)) {
+      problemas.push(ref + ' está clasificada "borra" y el cuerpo le INSERTA filas: lo que se borró vuelve a nacer');
+    }
+  }
+  const sqlLimpio = lexear(cuerpo, false);
   const m = sqlLimpio.match(/CONTINUE WHEN \(r\.tabla \|\| '\.' \|\| r\.col\) IN \(([^)]*)\)/i);
   if (!m) problemas.push('no encontré la allowlist del residual');
   else {

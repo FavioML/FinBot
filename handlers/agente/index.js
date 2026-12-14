@@ -165,7 +165,9 @@ async function atender({ msg, usuario, from, ctx = {}, historialConv = [], hoy =
         else if (PROPUESTAS[nombre]) salida = await PROPUESTAS[nombre](tctx, args);
         else salida = { error: 'herramienta desconocida' };
       } catch (e) {
-        log.error({ tag: 'AGENTE_TOOL', tool: nombre, err: e.message }, 'Herramienta del agente falló');
+        // Solo el código: el mensaje de PostgREST puede traer el valor que mandó la persona
+        // (`invalid input syntax for type date: "…"`). El texto completo va a la fila de sombra.
+        log.error({ tag: 'AGENTE_TOOL', tool: nombre, code: e && e.code, nombreError: e && e.name }, 'Herramienta del agente falló');
         return { respuesta: 'No pude leer tus datos ahora mismo. Inténtalo en un momento.', uso, traza, errorTool: e.message };
       }
       // Una propuesta o un "no soportado" terminan el turno con el texto del CÓDIGO.

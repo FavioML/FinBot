@@ -183,4 +183,34 @@ describe('sombra: el tope de turnos en vuelo', () => {
     await esperar();
     expect(sombra._enVuelo()).toBe(0);
   });
+
+  it('una corrida que perdió contra el timeout SIGUE ocupando su lugar hasta terminar', async () => {
+    // La perdedora sigue llamando a OpenAI y leyendo transacciones: si el tope la soltara al
+    // timeout, una ráfaga con OpenAI lento juntaría corridas vivas sin límite.
+    process.env.NETO_AGENTE = 'sombra';
+    process.env.NETO_AGENTE_SOMBRA_TIMEOUT_MS = '20';
+    try {
+      const sueltas = [];
+      for (let i = 0; i < sombra.MAX_EN_VUELO; i++) {
+        await procesarMensajeLibre('ayuda', { ...EN_TRIAL }, '51999');
+        await esperar();
+        sueltas.push(soltarAgente);
+      }
+      await new Promise((r) => setTimeout(r, 60));
+      await esperar();
+      // Vencieron las tres: cada una dejó su fila de error de timeout…
+      expect(filasSombra().map((f) => f.patch.error)).toEqual(Array(sombra.MAX_EN_VUELO).fill('timeout 20ms'));
+      // …pero siguen vivas, así que siguen contando y el turno siguiente no lanza otra.
+      expect(sombra._enVuelo()).toBe(sombra.MAX_EN_VUELO);
+      await procesarMensajeLibre('ayuda', { ...EN_TRIAL }, '51999');
+      await esperar();
+      expect(llamadasAgente).toHaveLength(sombra.MAX_EN_VUELO);
+      for (const s of sueltas) s('ok');
+      soltarAgente = null;
+      await esperar();
+      expect(sombra._enVuelo()).toBe(0);
+    } finally {
+      delete process.env.NETO_AGENTE_SOMBRA_TIMEOUT_MS;
+    }
+  });
 });

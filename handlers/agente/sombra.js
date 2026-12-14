@@ -53,7 +53,8 @@ function iniciarSombra({ msg, usuario, from, ctx, historialConv, intencion }) {
     enVuelo++;
     const inicio = Date.now();
     let reloj;
-    const tope = new Promise((_, rechazar) => { reloj = setTimeout(() => rechazar(new Error('timeout ' + TIMEOUT_MS + 'ms')), TIMEOUT_MS); });
+    const ms = Number(process.env.NETO_AGENTE_SOMBRA_TIMEOUT_MS) || TIMEOUT_MS;
+    const tope = new Promise((_, rechazar) => { reloj = setTimeout(() => rechazar(new Error('timeout ' + ms + 'ms')), ms); });
     // `registrar: false`: una propuesta del agente NO queda pendiente, así que un "sí" posterior
     // no puede ejecutar nada. Copia de `usuario` para que el agente no vea lo que el router le
     // escribe a la fila en memoria a mitad del turno (la continuación sincroniza el plan).
@@ -63,10 +64,14 @@ function iniciarSombra({ msg, usuario, from, ctx, historialConv, intencion }) {
     });
     const promesa = Promise.race([corrida, tope])
       .then((r) => ({ ok: true, r }), (e) => ({ ok: false, error: e }))
-      .finally(() => { clearTimeout(reloj); enVuelo--; });
-    // La corrida perdedora contra el timeout puede rechazar después: sin esto sería un
-    // unhandledRejection, que en este proceso es un crash.
-    corrida.catch(() => {});
+      .finally(() => clearTimeout(reloj));
+    // El tope cuenta corridas VIVAS, así que se libera cuando termina la corrida y no cuando vence
+    // el timeout: la perdedora sigue llamando a OpenAI (60 s y 3 reintentos por llamada en
+    // lib/ai.js) y leyendo transacciones. Liberarlo al timeout dejaba 12 vivas con el contador
+    // en 0 tras cuatro ráfagas (revisión adversarial del 14-dic-2026), que es justo lo que el
+    // tope existe para impedir. El `catch` además evita el unhandledRejection de la perdedora,
+    // que en este proceso es un crash.
+    corrida.catch(() => {}).finally(() => { enVuelo--; });
     return { promesa, inicio, usuarioId: usuario.id, msg, intencion };
   } catch (e) {
     log.warn({ tag: 'AGENTE_SOMBRA', err: e.message }, 'No se pudo iniciar la sombra');
@@ -119,11 +124,13 @@ function filaSombra(turno, resultado, respuestaRouter, latenciaMs) {
  * Espera al agente y guarda la fila. Se llama SIN `await` desde el envoltorio de
  * `procesarMensajeLibre`. Nunca lanza: cualquier fallo queda en el log, sin cifras.
  */
-async function cerrarSombra(turno, respuestaRouter) {
+async function cerrarSombra(turno, respuestaRouter, { routerLanzo = false } = {}) {
   try {
     if (!turno || !turno.promesa) return;
     const resultado = await turno.promesa;
     const fila = filaSombra(turno, resultado, respuestaRouter, Date.now() - turno.inicio);
+    // `respuesta_router` null dice "no hubo texto"; esto separa el caso en que el router LANZÓ.
+    if (routerLanzo) fila.error = recortar('router lanzó' + (fila.error ? ' · ' + fila.error : ''));
     // supabase-js no lanza: el error viene en el objeto y hay que leerlo.
     const { error } = await supabase.from('agente_sombra').insert(fila);
     if (error) {
