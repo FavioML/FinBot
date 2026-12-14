@@ -72,7 +72,9 @@ describe('qué migración es la vigente', () => {
 
 describe('fixtures maliciosas: cada una reintroduce el defecto y TIENE que dar rojo', () => {
   const base = vigente.cuerpo || '';
-  const rojo = (cuerpo) => verificarCuerpoBorrado(cuerpo).some((p) => p.startsWith('agente_sombra.usuario_id'));
+  // Rojo = el chequeo nombra a agente_sombra, o declara que dejó de entender el cuerpo (un RETURN o
+  // un EXCEPTION que hacen que lo que sigue no corra no se pueden atribuir a una tabla).
+  const rojo = (cuerpo) => verificarCuerpoBorrado(cuerpo).some((p) => p.startsWith('agente_sombra.usuario_id') || /RETURN dentro de un BEGIN|EXCEPTION en su bloque exterior/.test(p));
   const casos = {
     'sin la línea': base.replace(LINEA, ''),
     'comentada con --': base.replace(LINEA, '  -- DELETE FROM public.agente_sombra WHERE usuario_id = p_usuario_id;\n'),
@@ -93,6 +95,12 @@ describe('fixtures maliciosas: cada una reintroduce el defecto y TIENE que dar r
     'dentro de un IF cuyo texto dice END IF': base.replace(LINEA, "  IF false THEN\n    RAISE NOTICE 'paso END IF';\n" + LINEA + '  END IF;\n'),
     'dentro de un dollar-quote': base.replace(LINEA, '  PERFORM $q$ nota;\n' + LINEA + '  $q$;\n'),
     'dentro de un E-string con escape': base.replace(LINEA, "  RAISE NOTICE E'it\\'s; DELETE FROM public.agente_sombra WHERE usuario_id = p_usuario_id; it\\'s';\n"),
+    // Segunda revisión adversarial (14-dic-2026), sobre el arreglo de la primera.
+    'dentro de un IF que tiene otro IF adentro': base.replace(LINEA, "  IF v_conv > 0 THEN\n    IF v_whatsapp IS NOT NULL THEN\n      RAISE NOTICE 'x';\n    END IF;\n" + LINEA + '  END IF;\n'),
+    'en un BEGIN … EXCEPTION con un IF adentro': base.replace(LINEA, "  BEGIN\n    IF v_conv > 1000 THEN\n      SET LOCAL lock_timeout = '2s';\n    END IF;\n" + LINEA + "  EXCEPTION WHEN lock_not_available THEN\n    RAISE WARNING 'sigo';\n  END;\n"),
+    'después de un RETURN dentro de un BEGIN anidado': base.replace(LINEA, "  BEGIN\n    RETURN '{}'::jsonb;\n  END;\n" + LINEA),
+    'con un EXCEPTION en el bloque exterior que contesta éxito': base.replace(/END;\s*$/, "EXCEPTION WHEN others THEN\n  RETURN jsonb_build_object('residual', '{}'::jsonb);\nEND;\n"),
+    'con una tautología de variables en el OR': base.replace(LINEA, '  DELETE FROM public.agente_sombra WHERE usuario_id = p_usuario_id OR p_usuario_id = p_usuario_id;\n'),
     're-insertada después del DELETE': base.replace('  v_purgadas := public.purgar_auditoria_usuario', "  INSERT INTO public.agente_sombra (usuario_id, desenlace) VALUES (p_usuario_id, 'baja');\n  v_purgadas := public.purgar_auditoria_usuario"),
   };
   for (const [nombre, cuerpo] of Object.entries(casos)) {

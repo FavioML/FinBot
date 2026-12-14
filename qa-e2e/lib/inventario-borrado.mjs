@@ -180,6 +180,14 @@ function partirTopLevel(s, re) {
  * Falla cerrado: un `CASE` de EXPRESIÓN (`SELECT CASE … END`) abre y no cierra con `END CASE`, así
  * que deja todo lo que sigue fuera de lo incondicional y el chequeo del RETURN final se pone rojo.
  *
+ * Límites declarados, medidos en la segunda revisión adversarial del 14-dic-2026 y NO cubiertos:
+ * (a) "solo de ella" se mira en el DELETE que satisface el chequeo, no en todos: un segundo
+ * `DELETE FROM public.x WHERE created_at < now()` aparte, o uno sobre una tabla "conserva", pasa;
+ * (b) una variable `v_` leída de la fila de OTRA persona pasa por acotada; (c) un INSERT con el
+ * identificador entre comillas o por `EXECUTE` dinámico no se ve. Los tres requieren escribir a
+ * propósito algo que borra o resucita datos, y los cubre la revisión obligatoria de toda migración
+ * que toque esta función (app/CLAUDE.md), no este parser.
+ *
  * Límite declarado: no evalúa condiciones. `IF v_ya IS NOT NULL OR true THEN RETURN …` hace que la
  * función no borre nada y este análisis no lo ve. Lo cubren el md5 del cuerpo vivo contra el del
  * repo (canary) y la revisión de toda migración que toque esta función.
@@ -190,25 +198,56 @@ function sentenciasIncondicionales(cuerpo) {
   const fin = sql.search(/\bEND\s*;\s*$/i);
   const bloque = sql.slice(ini === -1 ? 0 : ini + 5, fin === -1 ? sql.length : fin);
   const out = [];
+  const anomalias = [];
   let prof = 0;
+  // Pila de lo que está abierto, para saber si un RETURN está dentro de un BEGIN anidado.
+  const pila = [];
+  let cortado = false;
   for (const cruda of partirTopLevel(bloque, /^;/)) {
     let s = cruda.replace(/\s+/g, ' ').trim();
     if (!s) continue;
+    // Un EXCEPTION del bloque EXTERIOR de la función deshace todos los DELETE ante cualquier
+    // error y puede devolver algo con forma de éxito: es el mismo defecto que el BEGIN … EXCEPTION
+    // anidado, un nivel más arriba.
+    if (prof === 0 && /^EXCEPTION\b/i.test(s)) anomalias.push('la función tiene un EXCEPTION en su bloque exterior: un error deshace el borrado entero y la función puede contestar como si hubiera borrado');
+    // Un RETURN dentro de un BEGIN anidado corta la función, y lo que sigue no corre aunque
+    // esté a profundidad 0. El del principio (`IF v_ya … RETURN`) está dentro de un IF, no de un BEGIN.
+
     // Un BEGIN anidado no termina en `;`: se pega a la sentencia que lo sigue. Lo mismo un
     // `EXCEPTION WHEN x THEN` con su primera sentencia. Se cuentan y se separan.
-    let abre = (s.match(/(?<!END )\b(IF|LOOP|CASE)\b/gi) || []).length + (s.match(/\bBEGIN\b/gi) || []).length;
-    let cierra = (s.match(/\bEND (IF|LOOP|CASE)\b/gi) || []).length + (/^END(?: [A-Za-z_]\w*)?$/i.test(s) ? 1 : 0);
-    if (prof === 0 && abre === 0 && cierra === 0 && !/\bEXCEPTION\b/i.test(s.replace(/^RAISE EXCEPTION\b.*/i, ''))) {
+    const abiertos = [...s.matchAll(/(?<!END )\b(IF|LOOP|CASE|BEGIN)\b/gi)].map((m) => m[1].toUpperCase());
+    const abre = abiertos.length;
+    // `END` solo (o con etiqueta) cierra un BEGIN; `END IF|LOOP|CASE` ya lo cuenta la otra regex.
+    // La primera versión aceptaba también `END IF` acá: cada END IF restaba 2, el recorte a 0
+    // lo escondía, y un IF anidado dejaba lo de adentro del IF exterior como incondicional
+    // (segunda revisión adversarial, 14-dic-2026).
+    const cierraBegin = /^END(?! (?:IF|LOOP|CASE)\b)(?: [A-Za-z_]\w*)?$/i.test(s) ? 1 : 0;
+    const cierra = (s.match(/\bEND (IF|LOOP|CASE)\b/gi) || []).length + cierraBegin;
+    // Después del RETURN final no se junta nada más, pero se sigue recorriendo: el EXCEPTION del
+    // bloque exterior vive justo ahí.
+    if (!cortado && prof === 0 && abre === 0 && cierra === 0 && !/\bEXCEPTION\b/i.test(s.replace(/^RAISE EXCEPTION\b.*/i, ''))) {
       out.push(s);
-      if (/^RETURN\b/i.test(s)) break;
+      if (/^RETURN\b/i.test(s)) cortado = true;
     }
+    for (let k = 0; k < cierra; k++) pila.pop();
+    pila.push(...abiertos);
+    // Un RETURN dentro de un BEGIN anidado corta la función, y lo que sigue no corre aunque esté
+    // a profundidad 0. Se mira con la pila YA actualizada porque `BEGIN` no termina en `;` y llega
+    // pegado a su primera sentencia. El del principio (`IF v_ya … RETURN`) está dentro de un IF.
+    if (/\bRETURN\b/i.test(s) && pila.includes('BEGIN')) anomalias.push('hay un RETURN dentro de un BEGIN anidado: lo que sigue puede no correr nunca');
     prof += abre - cierra;
-    if (prof < 0) prof = 0;
+    if (prof < 0) {
+      // Más cierres que aperturas: el parser perdió la cuenta. Antes se recortaba a 0 en silencio
+      // y eso es lo que escondió la cuenta doble de END IF.
+      anomalias.push('la profundidad de bloques quedó negativa: el parser dejó de entender el cuerpo');
+      prof = 0;
+    }
   }
+  out.anomalias = anomalias;
   return out;
 }
 
-const COL_IGUAL_VAR = /^(?:\w+\.)?\w+\s*=\s*(?:p_usuario_id|v_\w+)$/i;
+const COL_IGUAL_VAR = /^(?:\w+\.)?(?!(?:p|v)_)\w+\s*=\s*(?:p_usuario_id|v_\w+)$/i;
 const sinParens = (t) => { let x = t.trim(); while (/^\(.*\)$/s.test(x) && partirTopLevel(x.slice(1, -1), /^\)/).length === 1) x = x.slice(1, -1).trim(); return x; };
 
 /**
@@ -247,6 +286,7 @@ export function verificarCuerpoBorrado(cuerpo, inventario = INVENTARIO) {
   const problemas = [];
   if (!cuerpo) return ['no hay cuerpo que verificar'];
   const sents = sentenciasIncondicionales(cuerpo);
+  problemas.push(...sents.anomalias);
   if (!sents.some((s) => /^RETURN\b/i.test(s))) problemas.push('no encontré el RETURN final a nivel superior: el parser dejó de entender el cuerpo');
   for (const [ref, [, clase]] of Object.entries(inventario)) {
     if (clase !== 'borra') continue;

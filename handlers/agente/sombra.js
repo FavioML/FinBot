@@ -28,6 +28,7 @@ const log = require('../../lib/logger');
 const { estaEnMuro } = require('../../lib/trial');
 
 const TIMEOUT_MS = 45000;
+const TECHO_MS = 5 * 60 * 1000;
 const MAX_EN_VUELO = 3;
 const LARGO_MAX = 4000;   // una respuesta de WhatsApp no llega a esto; es tope, no recorte habitual
 let enVuelo = 0;
@@ -47,7 +48,8 @@ function iniciarSombra({ msg, usuario, from, ctx, historialConv, intencion }) {
     if (!agente.debeIntentar(intencion)) return null;
     if (estaEnMuro(usuario)) return null;
     if (enVuelo >= MAX_EN_VUELO) {
-      log.info({ tag: 'AGENTE_SOMBRA', saltado: 'tope_en_vuelo', enVuelo }, 'Sombra saltada: demasiados turnos en vuelo');
+      // warn y no info: un tope lleno es el experimento perdiendo datos, y se tiene que ver.
+      log.warn({ tag: 'AGENTE_SOMBRA', saltado: 'tope_en_vuelo', enVuelo }, 'Sombra saltada: demasiados turnos en vuelo');
       return null;
     }
     enVuelo++;
@@ -71,7 +73,17 @@ function iniciarSombra({ msg, usuario, from, ctx, historialConv, intencion }) {
     // en 0 tras cuatro ráfagas (revisión adversarial del 14-dic-2026), que es justo lo que el
     // tope existe para impedir. El `catch` además evita el unhandledRejection de la perdedora,
     // que en este proceso es un crash.
-    corrida.catch(() => {}).finally(() => { enVuelo--; });
+    // Techo duro: si la corrida no termina NUNCA (lecturas de supabase-js sin timeout con la base
+    // colgada, como el 13-oct), el lugar se devuelve a los 5 minutos igual. Sin esto, tres
+    // corridas colgadas apagaban la sombra hasta el próximo deploy sin que nada lo dijera.
+    let liberado = false;
+    const liberar = () => { if (!liberado) { liberado = true; enVuelo--; clearTimeout(techo); } };
+    const techo = setTimeout(() => {
+      log.warn({ tag: 'AGENTE_SOMBRA', techoMs: TECHO_MS }, 'Sombra colgada: se libera su lugar sin que haya terminado');
+      liberar();
+    }, TECHO_MS);
+    if (techo.unref) techo.unref();
+    corrida.catch(() => {}).finally(liberar);
     return { promesa, inicio, usuarioId: usuario.id, msg, intencion };
   } catch (e) {
     log.warn({ tag: 'AGENTE_SOMBRA', err: e.message }, 'No se pudo iniciar la sombra');
