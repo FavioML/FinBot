@@ -5,6 +5,7 @@ const { revisarDatosDichos, PREGUNTA_PERSONA } = require('../lib/datos-dichos');
 const { INTENTS_QUE_BORRAN } = require('../lib/nlp-guards');
 const { enrutarPorVerbo, direccionPrestamo, tipoPorDeber, hablaDeDeuda, preguntaDeudaOGasto } = require('../lib/prestamos');
 const { esOrdenDeTipo, esOrdenDeDuplicar, esOrdenDeFecha } = require('../lib/orden-edicion');
+const { abonoAMetaDicho } = require('../lib/abono-meta');
 
 const { FRASE_BORRAR_CUENTA } = require('../lib/constants');
 
@@ -77,6 +78,21 @@ async function dispatchIntent({ intencion, msg, datos, usuario, from, ctx }) {
     if (intencion !== 'duplicar_gasto') log.info({ tag: 'ORDEN_DE_DUPLICAR', desde: intencion, msg: String(msg || '').slice(0, 80) }, 'Orden de duplicar el último: va a duplicar_gasto');
     intencion = 'duplicar_gasto';
     datos = {};
+  }
+  // "Ahorré 200 para el viaje" es un abono a la meta, no un ingreso (15-dic-2026): el clasificador lo
+  // mandaba a `registrar_manual` con `es_ingreso`, y la frase la enseña el check-in de planes. El
+  // monto y el nombre salen del TEXTO, no del clasificador (con su monto, "2k" leído como 2 pasaba la
+  // guarda); el nombre lo resuelve `abonar_meta`, que pregunta si no calza y pide el monto si falta. Solo desde
+  // `registrar_manual`: es el único intent en que se midió, y así no mueve qué turnos entran al
+  // agente en sombra (`registrar_manual` y `abonar_meta` están fuera de `INTENTS_AGENTE`). Ver
+  // lib/abono-meta.js.
+  if (intencion === 'registrar_manual') {
+    const abono = abonoAMetaDicho(msg);
+    if (abono) {
+      log.info({ tag: 'AHORRE_PARA_META', msg: String(msg || '').slice(0, 80) }, '"Ahorré X para Y": va a abonar_meta, no a un ingreso');
+      intencion = 'abonar_meta';
+      datos = { monto: abono.monto === null ? undefined : abono.monto, nombre_meta: abono.nombre_meta };
+    }
   }
   // La dirección de un préstamo la dice el verbo, no el clasificador (07-oct-2026): "Y preste 118 soles"
   // se anotó como deuda que ella debía y "Me preste 50 soles" como gasto. Va ANTES del muro porque

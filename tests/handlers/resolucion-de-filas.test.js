@@ -362,6 +362,58 @@ describe('metas · un nombre dicho que no coincide no escribe sobre otra meta', 
   });
 });
 
+// "Ahorré 200 para el viaje" llegaba del clasificador como `registrar_manual` con `es_ingreso`
+// (15-dic-2026, lib/abono-meta.js). Los casos entran por ese intent, que es lo que el clasificador
+// devuelve de verdad, y miran la base: un abono a la meta y CERO transacciones.
+describe('metas · "ahorré X para <meta>" abona a la meta, no registra un ingreso', () => {
+  const comoIngreso = (msg, monto) => decir('registrar_manual', msg, { monto, es_ingreso: true });
+
+  it('"ahorré 200 para el viaje" abona a Viaje Cusco y no anota nada en transacciones', async () => {
+    montar({ ...DOS_METAS, transacciones: [] });
+    const resp = await comoIngreso('ahorré 200 para el viaje', 200);
+    expect(pg.fila('metas_ahorro', 'm-viaje').monto_actual).toBe(300);
+    expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(100);
+    expect(pg.escrituras('transacciones'), 'se anotó como movimiento').toEqual([]);
+    expect(resp).toMatch(/Abono registrado/);
+    expect(resp).toMatch(/Viaje Cusco/);
+  });
+
+  it('la frase del check-in con el nombre completo ("ahorré 50 para Viaje Cusco") abona a esa', async () => {
+    montar({ ...DOS_METAS, transacciones: [] });
+    await comoIngreso('ahorré 50 para Viaje Cusco', 50);
+    expect(pg.fila('metas_ahorro', 'm-viaje').monto_actual).toBe(150);
+    expect(pg.escrituras('transacciones')).toEqual([]);
+  });
+
+  it('sin meta que calce, pregunta y no escribe nada', async () => {
+    montar({ ...DOS_METAS, transacciones: [] });
+    const resp = await comoIngreso('ahorré 200 para la moto', 200);
+    expect(pg.escrituras(), 'escribió algo').toEqual([]);
+    expect(resp).toMatch(/No encontré ninguna meta \*la moto\*/);
+    expect(resp).toMatch(/Laptop/);
+  });
+
+  it('el monto sale de la cifra escrita, no del clasificador: "2k" que el modelo leyó como 2 abona 2000', async () => {
+    montar({ ...DOS_METAS, transacciones: [] });
+    await comoIngreso('ahorré 2k para la laptop', 2);
+    expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(2100);
+  });
+
+  it('con un salto de línea no abona a la meta del ÚLTIMO "para" (revisión del 15-dic)', async () => {
+    montar({ ...DOS_METAS, transacciones: [] });
+    await comoIngreso('ahorré 200 para el viaje\n50 para la laptop', 200).catch(() => null);
+    expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual, 'abonó a Laptop').toBe(100);
+    expect(pg.escrituras('meta_aportes')).toEqual([]);
+  });
+
+  it('sin ninguna meta, dice cómo crear una y no escribe nada', async () => {
+    montar({ metas_ahorro: [], meta_aportes: [], transacciones: [] });
+    const resp = await comoIngreso('ahorré 200 para el viaje', 200);
+    expect(pg.escrituras()).toEqual([]);
+    expect(resp).toMatch(/No tienes metas de ahorro activas/);
+  });
+});
+
 // ─── Deudas ──────────────────────────────────────────────────────────────────────────────────────
 
 const deuda = (id, contraparte, pendiente, created_at, extra = {}) => ({
