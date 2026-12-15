@@ -1648,7 +1648,6 @@ describe('abonar_meta · el nombre copiado de la creación de la meta no frena e
     ['le aporté 50 a Juan para el viaje', { monto: 50, nombre_meta: 'viaje_a_cusco' }],
     ['pagué el abono de 300 del viaje a la agencia', { monto: 300, nombre_meta: 'viaje_a_cusco' }],
     ['junté 200 con mis amigos para la chela del viaje', { monto: 200, nombre_meta: 'viaje_a_cusco' }],
-    ['saqué 100 de la meta del viaje', { monto: 100, nombre_meta: 'viaje_a_cusco' }],
     ['ahorré 200 para la laptop', { monto: 200, nombre_meta: 'viaje_a_cusco' }],
   ];
   for (const [msg, datos] of NO_ESCRIBEN) {
@@ -1658,6 +1657,15 @@ describe('abonar_meta · el nombre copiado de la creación de la meta no frena e
       expect(pg.escrituras()).toEqual([]);
     });
   }
+
+  it('"saqué 100 de la meta del viaje" con el modelo diciendo "viaje_a_cusco" RETIRA de Viaje a Cusco, como su aporte', async () => {
+    // Hasta el 15-dic sumaba (la regex de retiro no veía la "é"); la fila 560 lo dejó preguntando, y la
+    // segunda revisión del arreglo de retiros pidió que el retiro resuelva el nombre igual que el aporte.
+    montar(VIDEO());
+    await decir('abonar_meta', 'saqué 100 de la meta del viaje', { monto: 100, nombre_meta: 'viaje_a_cusco' });
+    expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(0);
+    expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(100);
+  });
 
   it('lo que queda es solo una palabra del dominio: "aboné 50 a la meta" no abona a la única meta', async () => {
     montar({ metas_ahorro: [LAPTOP], meta_aportes: [] });
@@ -1718,6 +1726,223 @@ describe('abonar_meta · el nombre copiado de la creación de la meta no frena e
     });
   }
 
+  // Defecto abierto el 15-dic (DEFECTOS.md): con el nombre completo el monto era el del clasificador, y
+  // la guarda de datos dichos deja pasar cualquier lectura cuyos dígitos estén en el texto.
+  const MONTOS_NOMBRE_COMPLETO = [
+    ['aboné 2 mil a la meta viaje a cusco', 2, 2100], ['aboné 1.500 a la meta viaje a cusco', 1.5, 1600],
+    ['aboné 2k a mi meta de viaje a cusco', 2, 2100], ['ahorré 2 mil para el viaje a cusco', 2, 2100],
+    ['aboné 100+50 a la meta viaje a cusco', 100, 100], ['ahorré 100+50 para el viaje a cusco', 100, 100],
+    ['aboné 200 a la meta viaje a cusco', 200, 300],
+  ];
+  for (const [msg, delModelo, queda] of MONTOS_NOMBRE_COMPLETO) {
+    it(`con el nombre completo, "${msg}" y monto ${delModelo} del modelo deja Viaje a Cusco en ${queda}`, async () => {
+      montar(VIDEO());
+      await decir('abonar_meta', msg, { monto: delModelo, nombre_meta: 'Viaje a Cusco' });
+      expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(queda);
+      expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(100);
+    });
+  }
+
+  it('con el nombre completo y una cifra que no se lee sin adivinar, pregunta cuánto', async () => {
+    montar(VIDEO());
+    const resp = await decir('abonar_meta', 'aboné 100+50 a la meta viaje a cusco', { monto: 100, nombre_meta: 'Viaje a Cusco' });
+    expect(pg.escrituras()).toEqual([]);
+    expect(resp).toMatch(/cuánto quieres abonar/);
+  });
+});
+
+// Defecto abierto el 15-dic (DEFECTOS.md): `esRetiro` usaba `\b`, que en JS es ASCII aunque lleve la
+// bandera `u`: después de "é" no hay límite de palabra, así que "saqué 50 de la meta" SUMABA 50. Y el
+// clasificador manda el retiro en NEGATIVO (`monto: -300`, logs de producción), que la guarda borraba: el
+// retiro por chat contestaba "Dime cuánto quieres abonar". Hoy el retiro es una forma cerrada
+// (`direccionDelAbono`, lib/abono-meta.js) con el monto de la cifra escrita; fuera de ella, pregunta.
+describe('abonar_meta · un retiro con tilde resta, no suma', () => {
+  const CUSCO = meta('m-cusco', 'Viaje a Cusco', '2026-12-15');
+  const DOS = () => ({ metas_ahorro: [CUSCO, LAPTOP], meta_aportes: [] });
+  const RETIROS = ['saqué', 'Saqué', 'SAQUÉ', 'retiré', 'quité', 'usé', 'tomé', 'saque', 'retire', 'Saqué,', 'saqué:', 'ya saqué'];
+  for (const verbo of RETIROS) {
+    for (const delModelo of [50, -50]) {
+      it(`"${verbo} 50 de la meta viaje a cusco" con monto ${delModelo} del modelo deja la meta en 50`, async () => {
+        montar(DOS());
+        const resp = await decir('abonar_meta', `${verbo} 50 de la meta viaje a cusco`, { monto: delModelo, nombre_meta: 'Viaje a Cusco' });
+        expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(50);
+        expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(100);
+        expect(resp).toMatch(/Retiro registrado/);
+      });
+    }
+  }
+
+  it('el monto del retiro sale de la cifra escrita: "saqué 2 mil de mi meta del viaje a cusco" con 2 del modelo resta 2000', async () => {
+    montar({ metas_ahorro: [meta('m-cusco', 'Viaje a Cusco', '2026-12-15', { monto_actual: 5000, monto_objetivo: 9000 }), LAPTOP], meta_aportes: [] });
+    await decir('abonar_meta', 'saqué 2 mil de mi meta del viaje a cusco', { monto: -2, nombre_meta: 'Viaje a Cusco' });
+    expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(3000);
+  });
+
+  // Segunda revisión adversarial del 15-dic, medido con el clasificador real: estas llegan como
+  // `abonar_meta` con monto POSITIVO, y con la lista vieja de cinco verbos SUMABAN 300.
+  const CON_500 = () => ({ metas_ahorro: [meta('m-cusco', 'Viaje a Cusco', '2026-12-15', { monto_actual: 500 }), LAPTOP], meta_aportes: [] });
+  const OTROS_VERBOS = [
+    'retira 300 de mi meta viaje a cusco', 'saca 300 de la meta viaje a cusco', 'quiero sacar 300 de la meta viaje a cusco',
+    'retirar 300 de la meta viaje a cusco', 'he sacado 300 de la meta viaje a cusco', 'agarré 300 de la meta viaje a cusco',
+    'descuenta 300 de mi meta viaje a cusco', 'réstale 300 de la meta viaje a cusco',
+  ];
+  for (const msg of OTROS_VERBOS) {
+    it(`"${msg}" con +300 del modelo resta 300`, async () => {
+      montar(CON_500());
+      const resp = await decir('abonar_meta', msg, { monto: 300, nombre_meta: 'viaje_a_cusco' });
+      expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(200);
+      expect(resp).toMatch(/Retiro registrado/);
+    });
+  }
+
+  it('"saqué 2 mil de mi meta del viaje a cusco" con +2 del modelo resta 2000, no 2', async () => {
+    montar({ metas_ahorro: [meta('m-cusco', 'Viaje a Cusco', '2026-12-15', { monto_actual: 5000, monto_objetivo: 9000 }), LAPTOP], meta_aportes: [] });
+    await decir('abonar_meta', 'saqué 2 mil de mi meta del viaje a cusco', { monto: 2, nombre_meta: 'Viaje a Cusco' });
+    expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(3000);
+  });
+
+  it('un retiro con el nombre corto resuelve como el aporte: "Saque 300 de la meta viaje" con "viaje_a_cusco"', async () => {
+    montar(CON_500());
+    await decir('abonar_meta', 'Saque 300 de la meta viaje', { monto: -300, nombre_meta: 'viaje_a_cusco' });
+    expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(200);
+  });
+
+  it('un nombre entero del modelo que no está en el escrito pregunta: "saqué 300 de la meta viaje para la laptop" con "laptop"', async () => {
+    montar(CON_500());
+    await decir('abonar_meta', 'saqué 300 de la meta viaje para la laptop', { monto: -300, nombre_meta: 'laptop' });
+    expect(pg.escrituras()).toEqual([]);
+  });
+
+  // Tercera revisión adversarial del 15-dic: el nombre escrito es todo lo que sigue a "meta", así que el del
+  // modelo siempre "cabía" en él, y un traspaso restaba de la meta DESTINO. Ninguno de estos escribe.
+  const CINCO_Y_CINCO = () => ({ metas_ahorro: [meta('m-cusco', 'Viaje a Cusco', '2026-12-15', { monto_actual: 500 }), meta('m-laptop', 'Laptop', '2026-09-20', { monto_actual: 500 })], meta_aportes: [] });
+  const TRASPASOS = [
+    ['saqué 300 de la meta viaje a la laptop', { monto: -300, nombre_meta: 'laptop' }],
+    ['saqué 300 de la meta viaje por la laptop', { monto: 300, nombre_meta: 'laptop' }],
+    ['saqué 300 de la meta viaje y se lo pasé a mi meta laptop', { monto: -300, nombre_meta: 'laptop' }],
+    ['saqué 300 de la meta viaje pa la laptop', { monto: -300, nombre_meta: 'laptop' }],
+    ['saqué 300 de la meta viaje hacia la laptop', { monto: -300, nombre_meta: 'laptop' }],
+    ['saqué 300 de la meta viaje, no de la laptop', { monto: -300, nombre_meta: 'laptop' }],
+    ['saqué 50 de la meta viaje y lo pasé a la laptop', { monto: 50, nombre_meta: 'viaje' }],
+    ['moví 50 de la meta viaje a la laptop', { monto: 50, nombre_meta: 'viaje' }],
+    // Jerga: con la lista de verbos de antes salían aporte y SUMABAN con el monto positivo del modelo.
+    ['me presté 300 del viaje', { monto: 300, nombre_meta: 'Viaje a Cusco' }],
+    ['jalé 300 del viaje', { monto: 300, nombre_meta: 'Viaje a Cusco' }],
+    ['bájale 300 a la meta del viaje', { monto: 300, nombre_meta: 'Viaje a Cusco' }],
+    ['menos 300 a la meta viaje a cusco', { monto: 300, nombre_meta: 'Viaje a Cusco' }],
+    ['ocupé 300 de lo del viaje', { monto: 300, nombre_meta: 'Viaje a Cusco' }],
+    // Un verbo que no está en ninguna lista: "de la meta" sin verbo de aporte alcanza para no sumar.
+    ['descárgale 300 de la meta viaje a cusco', { monto: 300, nombre_meta: 'Viaje a Cusco' }],
+  ];
+  for (const [msg, datos] of TRASPASOS) {
+    it(`"${msg}" con ${JSON.stringify(datos)} no escribe en ninguna meta`, async () => {
+      montar(CINCO_Y_CINCO());
+      await decir('abonar_meta', msg, datos);
+      expect(pg.escrituras()).toEqual([]);
+    });
+  }
+
+  // Un "meta" pelado del modelo no nombra CUÁL: dejaba que la única meta (Laptop) recibiera lo del viaje.
+  for (const [msg, monto] of [['saqué 300 de la meta viaje', -300], ['aboné 300 a la meta viaje', 300]]) {
+    for (const datos of [{ monto, nombre_meta: 'meta' }, { monto, nombre: 'Meta' }]) {
+      it(`con Laptop como única meta, "${msg}" con ${JSON.stringify(datos)} no toca Laptop`, async () => {
+        montar({ metas_ahorro: [meta('m-laptop', 'Laptop', '2026-09-20', { monto_actual: 500 })], meta_aportes: [] });
+        await decir('abonar_meta', msg, datos);
+        expect(pg.escrituras()).toEqual([]);
+      });
+    }
+  }
+
+  it('con una cifra que no se lee sin adivinar, pregunta cuánto sacó y no escribe', async () => {
+    montar(DOS());
+    const resp = await decir('abonar_meta', 'saqué 100+50 de la meta viaje a cusco', { monto: -100, nombre_meta: 'Viaje a Cusco' });
+    expect(pg.escrituras()).toEqual([]);
+    expect(resp).toMatch(/cuánto sacaste/);
+  });
+
+  // Un verbo de retiro fuera de la forma cerrada, o junto a uno de aporte, no decide la dirección: con la
+  // palabra suelta "usé mi gratificación para abonar 1000" RESTABA, y el tope en cero borra el progreso.
+  const DUDAS = [
+    ['usé mi gratificación para abonar 1000 a mi meta viaje a cusco', 1000],
+    ['saqué 300 del banco y los aboné a la meta viaje a cusco', 300],
+    ['no saqué nada, aboné 50 a la meta viaje a cusco', 50],
+    ['aboné 100 a la meta viaje a cusco, ya no usé la tarjeta', 100],
+    ['tomé 200 de mi sueldo para la meta viaje a cusco', 200],
+    ['le quité 50 a la comida y lo puse en la meta viaje a cusco', 50],
+    ['de la meta viaje a cusco ya saqué 50.', -50],
+    ['saqué $100 de la meta viaje a cusco', -100],
+    ['¿saqué 100 de la meta viaje a cusco?', -100],
+    ['saqué50 de la meta viaje a cusco', -50],
+    // Un traspaso entre metas: con la forma cerrada del retiro y el nombre dicho entero se anotaba solo la mitad.
+    ['saqué 300 de la meta viaje a cusco y lo puse en la laptop', -300],
+    // Una negación o algo antes del verbo no es la forma cerrada (desanclarla restaba "no saqué 300…").
+    ['no saqué 300 de la meta viaje a cusco', 300],
+    ['oye neto saqué 300 de la meta viaje a cusco', 300],
+    // Sin verbo de retiro conocido, "de la meta" sin verbo de aporte tampoco suma.
+    ['bájale 300 de la meta viaje a cusco', 300],
+    // Un verbo de retiro que no es de la lista vieja, sin "de la meta": con esa lista sumaba.
+    ['saca 300 del ahorro del viaje a cusco', 300],
+    ['retira 300 de mi viaje a cusco', 300],
+    ['descuéntale 300 a mi viaje a cusco', 300],
+  ];
+  for (const [msg, delModelo] of DUDAS) {
+    it(`"${msg}" pregunta si sacó o abonó, y no escribe`, async () => {
+      montar(DOS());
+      const resp = await decir('abonar_meta', msg, { monto: delModelo, nombre_meta: 'Viaje a Cusco' });
+      expect(pg.escrituras()).toEqual([]);
+      expect(resp).toMatch(/Sacaste plata de la meta o le abonaste/);
+    });
+  }
+
+  // Que el verbo sea palabra entera: "museo", "tomate", "usuario" no son retiro.
+  const APORTES = [
+    'aboné 50 a la meta viaje a cusco',
+    'aboné 50 a la meta viaje a cusco, para el museo',
+    'aboné 50 a la meta viaje a cusco por el tomate que vendí',
+  ];
+  for (const msg of APORTES) {
+    it(`"${msg}" sigue sumando`, async () => {
+      montar(DOS());
+      await decir('abonar_meta', msg, { monto: 50, nombre_meta: 'Viaje a Cusco' });
+      expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(150);
+    });
+  }
+});
+
+// Revisión adversarial del 15-dic: con la forma cerrada y SIN nombre del clasificador, el monto ya salía
+// del texto pero el nombre no, y `abonarMeta(null)` con una sola meta abonaba (o retiraba) de esa aunque
+// el mensaje nombrara otra.
+describe('abonar_meta · forma cerrada sin nombre del clasificador', () => {
+  const CUSCO = meta('m-cusco', 'Viaje a Cusco', '2026-12-15');
+
+  it('"aboné 2 mil a la meta viaje a cusco" con {monto: 2} abona 2000 a Viaje a Cusco', async () => {
+    montar({ metas_ahorro: [LAPTOP, CUSCO], meta_aportes: [] });
+    await decir('abonar_meta', 'aboné 2 mil a la meta viaje a cusco', { monto: 2 });
+    expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(2100);
+    expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(100);
+  });
+
+  it('con Laptop como única meta, "aboné 200 a mi meta del viaje" con {monto: 200} no abona a Laptop', async () => {
+    montar({ metas_ahorro: [LAPTOP], meta_aportes: [] });
+    await decir('abonar_meta', 'aboné 200 a mi meta del viaje', { monto: 200 });
+    expect(pg.escrituras()).toEqual([]);
+  });
+
+  it('"saqué 50 de la meta viaje a cusco" con {monto: -50} retira de Viaje a Cusco', async () => {
+    montar({ metas_ahorro: [LAPTOP, CUSCO], meta_aportes: [] });
+    await decir('abonar_meta', 'saqué 50 de la meta viaje a cusco', { monto: -50 });
+    expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(50);
+    expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(100);
+  });
+
+  it('con Laptop como única meta, "saqué 50 de la meta viaje" con {monto: -50} no retira de Laptop', async () => {
+    montar({ metas_ahorro: [LAPTOP], meta_aportes: [] });
+    await decir('abonar_meta', 'saqué 50 de la meta viaje', { monto: -50 });
+    expect(pg.escrituras()).toEqual([]);
+  });
+});
+
+describe('abonar_meta · deudas no se tocan', () => {
   it('en deudas el recorte sigue preguntando ("Rosa me yapeó 20 por el taxi" no toca a Pedro Taxi)', async () => {
     montar({ deudas: [deuda('d-pt', 'Pedro Taxi', 100, '2026-09-20')], deuda_abonos: [] });
     const resp = await decir('abonar_deuda', 'Rosa me yapeó 20 por el taxi', { contraparte: 'Pedro Taxi', monto: 20 });

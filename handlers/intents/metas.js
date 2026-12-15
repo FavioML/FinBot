@@ -8,6 +8,7 @@ const { hoyPeru } = require('../../lib/dates');
 const { WEBAPP_URL } = require('../../lib/constants');
 const { calcularCuotaDiaria, diasHastaInclusive } = require('../../services/metas');
 const { resolverNombre, mensajeNoResuelto, mensajeHomonimas, PALABRAS_DEL_DOMINIO } = require('../../lib/resolver-nombre');
+const { direccionDelAbono } = require('../../lib/abono-meta');
 
 // El schema del tool pide YYYY-MM-DD, pero nadie lo normalizaba: "2026-10-31T00:00:00" o
 // "2026-9-30" daban NaN en las cuotas, "31/10/2026" reventaba el insert en la columna date, y
@@ -312,11 +313,19 @@ module.exports = {
 
       case 'abonar_meta': {
         try {
+          // Aporte o retiro lo dice el TEXTO, en forma cerrada; con un verbo de retiro fuera de ella se
+          // pregunta y no se escribe (`direccionDelAbono`, lib/abono-meta.js, 15-dic-2026). Va antes del
+          // monto: el clasificador manda el retiro en negativo y la guarda lo borra.
+          const direccion = direccionDelAbono(msg);
+          if (direccion.tipo === 'duda') {
+            return '¿Sacaste plata de la meta o le abonaste? Escríbemelo así, para no equivocarme:\n_"saqué 100 de la meta viaje"_\n_"aboné 100 a la meta viaje"_';
+          }
+          const esRetiro = direccion.tipo === 'retiro';
           // `parseFloat` + `> 0` dejaba entrar Infinity y todo lo que supere el techo.
           const montoAbono = validarMonto(datos.monto);
-          if (montoAbono === null) return 'Dime cuánto quieres abonar. Ej: _"aboné 500 a mi meta"_.';
-          // Detectar retiro
-          const esRetiro = /\b(saqu[eé]|retir[eé]|quit[eé]|us[eé]|tom[eé])\b/i.test(msg);
+          if (montoAbono === null) {
+            return esRetiro ? 'Dime cuánto sacaste. Ej: _"saqué 100 de la meta viaje"_.' : 'Dime cuánto quieres abonar. Ej: _"aboné 500 a mi meta"_.';
+          }
           const nombreMeta = datos.nombre_meta || datos.nombre || null;
           const resultado = await abonarMetaService(usuario.id, nombreMeta, montoAbono, esRetiro ? 'retiro' : 'aporte', datos.nota || null);
           if (!resultado) return 'No tienes metas de ahorro activas. Crea una con _"quiero ahorrar S/2000 para julio"_.';
