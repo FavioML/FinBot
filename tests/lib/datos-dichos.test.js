@@ -197,6 +197,30 @@ describe('rondas 2 y 3: lo que las revisiones adversariales escribieron y pasaba
     expect(rev('abonar_meta', 'aboné 100 a la moto', { monto: 100, nombre_meta: 'Moto' }).pregunta).toBeNull();
   });
 
+  it('abonar_meta: con un nombre recortado y una forma cerrada, va el nombre del TEXTO (15-dic)', () => {
+    // el modelo copia "viaje_a_cusco" de la respuesta que creó la meta; la persona dijo "viaje"
+    const r = rev('abonar_meta', 'aboné 200 a mi meta del viaje', { monto: 200, nombre_meta: 'viaje_a_cusco' });
+    expect(r.pregunta).toBeNull();
+    expect(r.datos.nombre_meta).toBe('viaje');
+    expect(rev('abonar_meta', 'ahorré 200 para el viaje', { monto: 200, nombre_meta: 'viaje_a_cusco' }).datos.nombre_meta).toBe('el viaje');
+    // el nombre del texto reemplaza al otro selector
+    const dos = rev('abonar_meta', 'aboné 200 a mi meta del viaje', { monto: 200, nombre_meta: 'viaje_a_cusco', nombre: 'viaje a cusco' });
+    expect(dos.datos.nombre).toBeUndefined();
+    expect(dos.datos.nombre_meta).toBe('viaje');
+    // fuera de las formas cerradas, o con otra meta en la posición del nombre, sigue preguntando
+    expect(rev('abonar_meta', 'gasté 50 en el viaje', { monto: 50, nombre_meta: 'viaje_a_cusco' }).pregunta).toMatch(/Hablas de/);
+    expect(rev('abonar_meta', 'aboné 200 a la laptop, el viaje lo dejo para después', { monto: 200, nombre_meta: 'viaje_a_cusco' }).pregunta).toMatch(/Hablas de/);
+    expect(rev('abonar_meta', 'ahorré 200 para la laptop', { monto: 200, nombre_meta: 'viaje_a_cusco' }).pregunta).not.toBeNull();
+    // lo dicho del modelo tiene que estar en la POSICIÓN del nombre, no en otra parte del mensaje:
+    // "ahorre" está en el mensaje pero es el verbo, así que el modelo nombró algo que el nombre no dice
+    expect(rev('abonar_meta', 'ahorré 200 para la laptop', { monto: 200, nombre_meta: 'ahorre laptop pro' }).pregunta).toMatch(/Hablas de/);
+    // un selector dicho ENTERO que no está en el nombre del texto es otra cosa: se pregunta en vez de pisarlo
+    expect(rev('abonar_meta', 'aboné 200 a mi meta del viaje', { monto: 200, nombre_meta: 'viaje_a_cusco', nombre: 'mi meta' }).pregunta).toMatch(/Hablas de/);
+    // las demás escrituras sobre metas y las deudas siguen preguntando con el recorte
+    expect(rev('eliminar_meta', 'elimina la meta viaje', { nombre: 'Viaje Cusco' }).pregunta).toMatch(/Hablas de/);
+    expect(rev('abonar_deuda', 'Rosa me yapeó 20 por el taxi', { monto: 20, contraparte: 'Pedro Taxi' }).pregunta).toMatch(/Hablas de/);
+  });
+
   it('"plan" no nombra una meta (es el plan Pro)', () => {
     expect(rev('abandonar_plan', 'ya no quiero el plan', {}).pregunta).not.toBeNull();
     expect(rev('abandonar_plan', 'abandono mi meta de ahorro', {}).pregunta).toBeNull();

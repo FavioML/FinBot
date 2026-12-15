@@ -12,10 +12,17 @@
  *   4. "aboné 200 a mi meta del viaje" (la frase del video 06) sigue abonando;
  *   5. ninguno de estos turnos deja fila en `agente_sombra` (no son del agente: la comparación del
  *      28-dic no cambia por este arreglo).
+ * Parte B, el flujo del video 06 tal cual (15-dic, fila 560 de docs/DEFECTOS.md): un usuario SIN
+ * metas crea "Viaje a Cusco" POR CHAT y después escribe "aboné 200 a mi meta del viaje" y "ahorré
+ * 100 para el viaje". Con la respuesta de creación en el historial el clasificador copia el nombre
+ * entero ("viaje_a_cusco") y la guarda de datos dichos preguntaba "¿Hablas de *viaje a cusco*?".
+ * El turno de creación sí puede dejar fila en `agente_sombra` (`crear_meta` es del agente); los
+ * abonos no. Las filas de un usuario de prueba no entran a la comparación (excluye `is_test_user`)
+ * y se van con el usuario (ON DELETE CASCADE).
  * El primer turno es un gasto, para que los siguientes lleguen con historial (el router manda las
  * últimas 4 filas al clasificador) y no en frío.
  *
- * Usuario efímero en prueba Pro con dos metas sembradas; se borra al final. **Lo que deja:** las
+ * Dos usuarios efímeros en prueba Pro (A con dos metas sembradas, B sin metas); se borran al final. **Lo que deja:** las
  * filas sembradas en `borrados_auditoria` (append-only).
  *
  *   node qa-e2e/qa-ahorre-meta-prod.mjs
@@ -120,8 +127,9 @@ try {
 console.log('NETO_AGENTE en Railway: ' + String(vars.NETO_AGENTE || 'off'));
 
 const sufijo = crypto.randomBytes(4).toString('hex');
-let n = 0, u = null, whatsapp = null, piso = 0, limpio = false;
+let n = 0, u = null, whatsapp = null, piso = 0;
 const metas = {};
+const usuarios = [];
 
 async function decir(texto) {
   const st = await enviarTexto(vars.META_APP_SECRET, whatsapp, texto, `wamid.qa-ahorre-${sufijo}-${++n}`);
@@ -139,30 +147,37 @@ async function montos() {
 const transacciones = () => sb.select('transacciones', `usuario_id=eq.${u.id}&select=tipo,monto,comercio&order=id.asc`);
 
 async function limpiar() {
-  if (limpio || !u) return;
-  limpio = true;
-  console.log('\nLimpieza');
-  try {
-    const ids = Object.values(metas).map((m) => m.id);
-    if (ids.length) await sb.del('meta_aportes', `meta_id=in.(${ids.join(',')})`);
-    for (const t of ['logros', 'metas_ahorro', 'transacciones', 'transacciones_eliminadas', 'conversaciones', 'notificaciones', 'notification_deliveries', 'nlp_errors']) await sb.del(t, `usuario_id=eq.${u.id}`);
-    await sb.del('usuarios', `id=eq.${u.id}`);
-    const quedan = await sb.select('usuarios', `id=eq.${u.id}&select=id`);
-    check(quedan.length === 0, 'se borró el usuario efímero', quedan.length ? 'QUEDÓ ' + u.id : '');
-  } catch (e) { check(false, 'limpieza', e.message + ' · revisa ' + u.id); }
+  const lista = usuarios.splice(0);
+  for (const usr of lista) {
+    console.log('\nLimpieza ' + usr.id);
+    try {
+      const ids = (await sb.select('metas_ahorro', `usuario_id=eq.${usr.id}&select=id`)).map((m) => m.id);
+      if (ids.length) await sb.del('meta_aportes', `meta_id=in.(${ids.join(',')})`);
+      for (const t of ['logros', 'metas_ahorro', 'transacciones', 'transacciones_eliminadas', 'conversaciones', 'notificaciones', 'notification_deliveries', 'nlp_errors']) await sb.del(t, `usuario_id=eq.${usr.id}`);
+      await sb.del('usuarios', `id=eq.${usr.id}`);
+      const quedan = await sb.select('usuarios', `id=eq.${usr.id}&select=id`);
+      check(quedan.length === 0, 'se borró el usuario efímero', quedan.length ? 'QUEDÓ ' + usr.id : '');
+    } catch (e) { check(false, 'limpieza', e.message + ' · revisa ' + usr.id); }
+  }
 }
 
 const enDias = (d) => new Date(Date.now() + d * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
 
-let errorFatal = null;
-try {
+async function nuevoUsuario() {
   whatsapp = '510000' + String(Math.floor(Math.random() * 1e6)).padStart(6, '0');
   u = await sb.insert('usuarios', {
     whatsapp, nombre: 'QA Ahorro', is_test_user: true, onboarding_completado: true, onboarding_paso: 0,
     plan: 'premium', trial_estado: 'activo', trial_inicio: new Date(Date.now() - 2 * 86400000).toISOString(), trial_vence: enDias(5),
     recordatorios_activos: false,
   });
+  usuarios.push(u);
+  piso = 0;
   console.log('usuario efímero ' + u.id + ' (en prueba Pro)');
+}
+
+let errorFatal = null;
+try {
+  await nuevoUsuario();
   const meta = (nombre, objetivo) => sb.insert('metas_ahorro', {
     usuario_id: u.id, nombre, monto_objetivo: objetivo, monto_actual: 0, completada: false, status: 'active', fecha_limite: enDias(120),
   });
@@ -205,6 +220,25 @@ try {
   check(aportes.length === 3 && aportes.every((a) => a.meta_id === V && a.tipo === 'aporte'), 'tres aportes, todos a Viaje a Cusco', JSON.stringify(aportes));
   const sombras = await sb.select('agente_sombra', `usuario_id=eq.${u.id}&select=mensaje,intent_router`);
   check(sombras.length === 0, 'ningún turno entró al agente en sombra', JSON.stringify(sombras));
+
+  console.log('\nB. el video 06: crear la meta por chat y abonarle con la parte del nombre');
+  await nuevoUsuario();
+  r = await decir('quiero ahorrar 1500 soles para un viaje a Cusco en abril');
+  let creadas = await sb.select('metas_ahorro', `usuario_id=eq.${u.id}&select=id,nombre,monto_objetivo,monto_actual`);
+  check(creadas.length === 1 && /cusco/i.test(creadas[0].nombre) && Number(creadas[0].monto_objetivo) === 1500,
+    'se creó la meta del viaje a Cusco por 1500', JSON.stringify(creadas));
+  const C = creadas[0] && creadas[0].id;
+  const actual = async () => Number((await sb.select('metas_ahorro', `id=eq.${C}&select=monto_actual`))[0]?.monto_actual);
+  const ABONO = 'aboné 200 a mi meta del viaje', AHORRO = 'ahorré 100 para el viaje';
+  r = await decir(ABONO);
+  check(await actual() === 200, '"aboné 200 a mi meta del viaje" dejó la meta en 200', String(await actual()));
+  check(!/Hablas de/.test(r.texto || '') && /Abono registrado/.test(r.texto || ''), 'confirma el abono en vez de preguntar');
+  r = await decir(AHORRO);
+  check(await actual() === 300, '"ahorré 100 para el viaje" dejó la meta en 300', String(await actual()));
+  tx = await transacciones();
+  check(tx.length === 0, 'ninguna transacción en B', JSON.stringify(tx));
+  const sombrasB = await sb.select('agente_sombra', `usuario_id=eq.${u.id}&select=mensaje,intent_router`);
+  check(!sombrasB.some((s) => s.mensaje === ABONO || s.mensaje === AHORRO), 'los abonos no entraron al agente en sombra', JSON.stringify(sombrasB));
 } catch (e) {
   errorFatal = e;
   console.error('\nNo se pudo medir: ' + e.message);

@@ -80,3 +80,22 @@ describe('abonoAMetaDicho', () => {
     expect(abonoAMetaDicho(msg)).toBeNull();
   });
 });
+
+describe('nombreDeMetaEnElTexto · el nombre en la posición del nombre (15-dic, fila 560)', () => {
+  const { nombreDeMetaEnElTexto } = require('../../lib/abono-meta');
+  it('lee las dos formas cerradas', () => {
+    expect(nombreDeMetaEnElTexto('aboné 200 a mi meta del viaje')).toEqual({ nombre: 'viaje', monto: 200 });
+    expect(nombreDeMetaEnElTexto('Aboné 2k a la meta Viaje a Cusco.')).toEqual({ nombre: 'Viaje a Cusco', monto: 2000 });
+    expect(nombreDeMetaEnElTexto('ahorré 200 para el viaje')).toEqual({ nombre: 'el viaje', monto: 200 });
+    expect(nombreDeMetaEnElTexto('separé 100 para mi meta de la laptop')).toEqual({ nombre: 'mi meta de la laptop', monto: 100 });
+    expect(nombreDeMetaEnElTexto('aboné 100+50 a mi meta del viaje')).toEqual({ nombre: 'viaje', monto: null });
+  });
+  it('fuera de las formas, sin decir cuál, o con otro movimiento detrás: null', () => {
+    for (const m of [
+      'aboné 200 a la laptop, el viaje lo dejo para después', 'aboné 50 a la meta', 'aboné 200 a la meta 2027',
+      'aboné 200 a mi meta del viaje y 100 a la laptop', '¿aboné 200 a mi meta del viaje?', 'aboné 200 a mi meta del viaje\n50 a la laptop',
+      'aboné $200 a mi meta del viaje', 'saque 100 del cajero para el viaje', 'saqué 100 de la meta del viaje', 'gasté 50 en el viaje',
+      'ahorré 100 para mis ahorros', 'aboné 200 a mi meta: el viaje, no la meta laptop', 'aboné 200 € a mi meta del viaje',
+    ]) expect(nombreDeMetaEnElTexto(m), m).toBeNull();
+  });
+});

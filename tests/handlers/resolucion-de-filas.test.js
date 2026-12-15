@@ -1593,3 +1593,135 @@ describe('corregir_categoria · el monto dicho elige la fila; una pregunta no es
     expect(pg.fila('transacciones', 't-ikf').categoria).toBe('Salud');
   });
 });
+
+// ─── 15-dic-2026: el nombre que el clasificador copia de la creación de la meta ──────────────────
+// Justo después de crear la meta por chat, la respuesta de creación ("🎯 *Viaje a Cusco*") está entre
+// los turnos que ve el clasificador, y gpt-4o-mini devuelve `nombre_meta: "viaje_a_cusco"` (5 de 5)
+// aunque la persona escribió solo "viaje". La guarda de datos dichos lo marcaba recortado y preguntaba
+// "¿Hablas de *viaje a cusco*?": el flujo del video 06 no abonaba nunca. Para `abonar_meta` lo dicho
+// pasa al resolutor de metas, que abona si una sola meta calza y pregunta si calzan varias.
+describe('abonar_meta · el nombre copiado de la creación de la meta no frena el abono', () => {
+  const CUSCO = meta('m-cusco', 'Viaje a Cusco', '2026-12-15');
+  const PIURA = meta('m-piura', 'Viaje a Piura', '2026-12-10');
+  const VIDEO = () => ({ metas_ahorro: [CUSCO, LAPTOP], meta_aportes: [] });
+
+  it('"aboné 200 a mi meta del viaje" con el modelo diciendo "viaje_a_cusco" abona a Viaje a Cusco', async () => {
+    montar(VIDEO());
+    const resp = await decir('abonar_meta', 'aboné 200 a mi meta del viaje', { monto: 200, nombre_meta: 'viaje_a_cusco' });
+    expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(300);
+    expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(100);
+    expect(resp).toMatch(/Abono registrado/);
+  });
+
+  it('"ahorré 200 para el viaje" clasificado como abonar_meta "viaje_a_cusco" abona a Viaje a Cusco', async () => {
+    montar(VIDEO());
+    await decir('abonar_meta', 'ahorré 200 para el viaje', { monto: 200, nombre_meta: 'viaje_a_cusco' });
+    expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(300);
+  });
+
+  it('con Viaje a Cusco y Viaje a Piura, "aboné 200 a mi meta del viaje" pregunta y no escribe', async () => {
+    montar({ metas_ahorro: [CUSCO, PIURA, LAPTOP], meta_aportes: [] });
+    const resp = await decir('abonar_meta', 'aboné 200 a mi meta del viaje', { monto: 200, nombre_meta: 'viaje_a_cusco' });
+    expect(pg.escrituras(), 'abonó sin saber a cuál').toEqual([]);
+    expect(resp).toMatch(/Viaje a Cusco/);
+    expect(resp).toMatch(/Viaje a Piura/);
+  });
+
+  it('sin palabra de ahorro ni de meta ("gasté 50 en el viaje") sigue preguntando', async () => {
+    montar(VIDEO());
+    const resp = await decir('abonar_meta', 'gasté 50 en el viaje', { monto: 50, nombre_meta: 'viaje_a_cusco' });
+    expect(pg.escrituras()).toEqual([]);
+    expect(resp).toMatch(/Hablas de \*viaje a cusco\*/);
+  });
+
+  // Revisión adversarial del 15-dic: la primera versión pasaba al resolutor lo que quedaba del nombre del
+  // modelo con cualquier palabra de ahorro en el mensaje, y estas frases escribían (antes preguntaban).
+  const NO_ESCRIBEN = [
+    ['aboné 200 a la laptop, el viaje lo dejo para después', { monto: 200, nombre_meta: 'viaje_a_cusco' }],
+    ['ya no ahorro para el viaje, aboné 300 a la laptop', { monto: 300, nombre_meta: 'viaje_a_cusco' }],
+    ['aboné 200 a la laptop, no al viaje', { monto: 200, nombre_meta: 'viaje_a_cusco', nombre: 'laptop' }],
+    ['para la laptop aboné 150, y para el viaje nada este mes', { monto: 150, nombre_meta: 'Viaje a Cusco' }],
+    ['aboné 80 a la laptop, el viaje de regreso me salió caro', { monto: 80, nombre_meta: 'viaje_a_cusco' }],
+    ['pasé 100 de la meta del viaje a la laptop', { monto: 100, nombre_meta: 'viaje_a_cusco' }],
+    ['saque 100 del cajero para el viaje', { monto: 100, nombre_meta: 'viaje_a_cusco' }],
+    ['retire 500 del banco para el viaje', { monto: 500, nombre_meta: 'viaje_a_cusco' }],
+    ['le aporté 50 a Juan para el viaje', { monto: 50, nombre_meta: 'viaje_a_cusco' }],
+    ['pagué el abono de 300 del viaje a la agencia', { monto: 300, nombre_meta: 'viaje_a_cusco' }],
+    ['junté 200 con mis amigos para la chela del viaje', { monto: 200, nombre_meta: 'viaje_a_cusco' }],
+    ['saqué 100 de la meta del viaje', { monto: 100, nombre_meta: 'viaje_a_cusco' }],
+    ['ahorré 200 para la laptop', { monto: 200, nombre_meta: 'viaje_a_cusco' }],
+  ];
+  for (const [msg, datos] of NO_ESCRIBEN) {
+    it(`"${msg}" con el modelo diciendo "${datos.nombre_meta}" no escribe`, async () => {
+      montar(VIDEO());
+      await decir('abonar_meta', msg, datos);
+      expect(pg.escrituras()).toEqual([]);
+    });
+  }
+
+  it('lo que queda es solo una palabra del dominio: "aboné 50 a la meta" no abona a la única meta', async () => {
+    montar({ metas_ahorro: [LAPTOP], meta_aportes: [] });
+    await decir('abonar_meta', 'aboné 50 a la meta', { monto: 50, nombre_meta: 'meta_bicicleta' });
+    await decir('abonar_meta', 'ahorré 100, ponlo en el ahorro', { monto: 100, nombre_meta: 'ahorro_casa' });
+    expect(pg.escrituras()).toEqual([]);
+  });
+
+  it('una cifra sola no nombra la meta: "aboné 200 a la meta 2027" no abona a Auto 2027', async () => {
+    montar({ metas_ahorro: [meta('m-auto', 'Auto 2027', '2026-12-01')], meta_aportes: [] });
+    await decir('abonar_meta', 'aboné 200 a la meta 2027', { monto: 200, nombre_meta: 'viaje 2027' });
+    expect(pg.escrituras()).toEqual([]);
+  });
+
+  it('una palabra compartida fuera de las formas cerradas no salta a otra meta: "aboné 200 al fondo" no abona', async () => {
+    montar({ metas_ahorro: [meta('m-fu', 'Fondo universidad', '2026-12-01'), LAPTOP], meta_aportes: [] });
+    await decir('abonar_meta', 'aboné 200 al fondo', { monto: 200, nombre_meta: 'fondo_de_emergencia' });
+    expect(pg.escrituras()).toEqual([]);
+  });
+
+  it('límite declarado: "separé 200 para el fondo" abona a la única meta con "fondo", como por registrar_manual', async () => {
+    // Es la forma cerrada de lib/abono-meta.js: la misma frase clasificada como `registrar_manual` ya abona
+    // a Fondo universidad desde 60a0e44. Preguntar solo porque el modelo copió otro nombre sería incoherente.
+    montar({ metas_ahorro: [meta('m-fu', 'Fondo universidad', '2026-12-01'), LAPTOP], meta_aportes: [] });
+    await decir('abonar_meta', 'separé 200 para el fondo', { monto: 200, nombre_meta: 'fondo_de_emergencia' });
+    expect(pg.fila('metas_ahorro', 'm-fu').monto_actual).toBe(300);
+    expect(pg.fila('metas_ahorro', 'm-laptop').monto_actual).toBe(100);
+  });
+
+  // Segunda revisión adversarial del 15-dic: un segundo "meta" elegía la meta y pisaba un `nombre` dicho entero.
+  const DOS_META = [
+    ['aboné 200 a mi meta: el viaje, no la meta laptop', { monto: 200, nombre: 'viaje', nombre_meta: 'laptop_nueva' }],
+    ['Aboné 200 a mi meta. La del viaje, no la meta laptop', { monto: 200, nombre: 'viaje', nombre_meta: 'laptop_nueva' }],
+    ['aboné 200 a mi meta, la del viaje, no a la meta laptop', { monto: 200, nombre_meta: 'viaje', nombre: 'laptop_nueva' }],
+    ['aboné 200 a mi meta del viaje', { monto: 200, nombre_meta: 'viaje_a_cusco', nombre: 'laptop' }],
+  ];
+  for (const [msg, datos] of DOS_META) {
+    it(`"${msg}" con ${JSON.stringify(datos)} no abona a Laptop nueva`, async () => {
+      montar({ metas_ahorro: [CUSCO, meta('m-ln', 'Laptop nueva', '2026-12-01')], meta_aportes: [] });
+      await decir('abonar_meta', msg, datos);
+      expect(pg.fila('metas_ahorro', 'm-ln').monto_actual).toBe(100);
+    });
+  }
+
+  // ...y en este camino el monto del clasificador no se usa: sale de la cifra escrita, o se pregunta.
+  const MONTOS = [
+    ['aboné 2k a mi meta del viaje', 2, 2100], ['aboné 1,500 a mi meta del viaje', 1.5, 1600],
+    ['ahorré 2k para el viaje', 2, 2100],
+    ['aboné 100+50 a mi meta del viaje', 100, 100], ['ahorré 100+50 para el viaje', 100, 100],
+    ['aboné 10% a mi meta del viaje', 10, 100], ['aboné 200 € a mi meta del viaje', 200, 100],
+    ['aboné 200, 300 a mi meta del viaje', 200, 100],
+  ];
+  for (const [msg, delModelo, queda] of MONTOS) {
+    it(`"${msg}" con monto ${delModelo} del modelo deja Viaje a Cusco en ${queda}`, async () => {
+      montar(VIDEO());
+      await decir('abonar_meta', msg, { monto: delModelo, nombre_meta: 'viaje_a_cusco' });
+      expect(pg.fila('metas_ahorro', 'm-cusco').monto_actual).toBe(queda);
+    });
+  }
+
+  it('en deudas el recorte sigue preguntando ("Rosa me yapeó 20 por el taxi" no toca a Pedro Taxi)', async () => {
+    montar({ deudas: [deuda('d-pt', 'Pedro Taxi', 100, '2026-09-20')], deuda_abonos: [] });
+    const resp = await decir('abonar_deuda', 'Rosa me yapeó 20 por el taxi', { contraparte: 'Pedro Taxi', monto: 20 });
+    expect(pg.escrituras()).toEqual([]);
+    expect(resp).toMatch(/Hablas de \*Pedro Taxi\*/);
+  });
+});
